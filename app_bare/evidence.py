@@ -113,7 +113,7 @@ def add_evidence_from_alert(
     ).hexdigest()
     collected_at = collected_at or now_iso()
     created_at = now_iso()
-    entity_keys = add_entities(conn, alert["entities"], created_at)
+    entity_keys = list(dict.fromkeys(add_entities(conn, alert["entities"], created_at)))
     summary = alert["title"]
     if alert.get("description"):
         summary = f"{summary}: {alert['description']}"
@@ -199,7 +199,7 @@ def add_claim(
             created_at,
         ),
     )
-    for entity_ref in claim_spec.get("entities", []):
+    for entity_ref in dict.fromkeys(claim_spec.get("entities", [])):
         entity_type, _, value = entity_ref.partition(":")
         if not entity_type or not value:
             raise ValueError(f"invalid claim entity ref: {entity_ref}")
