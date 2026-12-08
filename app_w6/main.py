@@ -22,7 +22,7 @@ from .config import Settings, load_settings
 from .errors import ApiError, error_payload, install_error_handlers
 from .metrics import METRICS
 from .ratelimit import RateLimiter
-from .routers import actions, admin, agent, cases, fp, health
+from .routers import actions, admin, agent, cases, fp, health, llm, playbooks
 from .services import Services
 from .services.graph import GraphUnavailable
 from .services.object_store import ObjectStoreUnavailable
@@ -198,6 +198,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(fp.router)
     app.include_router(admin.router)
     app.include_router(agent.router)
+    app.include_router(playbooks.router)
+    app.include_router(llm.router)
 
     @app.api_route(
         "/v1/{path:path}",
