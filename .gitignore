@@ -21,3 +21,7 @@ backups/
 
 # agent session artifacts
 .omo/
+.playwright-mcp/
+
+# lab pod runtime downloads (large third-party archives)
+deploy/lab-pod/downloads/
