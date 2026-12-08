@@ -61,6 +61,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import cev
+from . import llm as llm_module
+from . import playbooks as playbooks_module
 from .evidence import (
     SOURCE_GROUP_BY_TYPE,
     add_claim,
@@ -529,6 +531,120 @@ def record_failure(
 
 
 # ---------------------------------------------------------------------------
+# LLM analyst conclusion
+# ---------------------------------------------------------------------------
+
+
+_LLM_SYSTEM_PROMPT = (
+    "你是一名 SOC 二级分析员。基于给定的案件告警与日志平台命中的原始事件，"
+    "输出一个严格的 JSON 对象（不要解释、不要 Markdown 代码块）：\n"
+    '{"summary": "<两到四句中文调查结论>", '
+    '"claims": [{"text": "<可被证据支撑或反驳的陈述>"}], '
+    '"severity": "low|medium|high|critical", '
+    '"recommendation": {"action": "none|block_ip|isolate_host", '
+    '"target": "<受影响实体，action 为 none 时留空>", '
+    '"reason": "<处置理由>"}}\n'
+    "summary 必须引用关键证据（源类型、时间、实体）。"
+    "severity 反映当前证据的严重程度。没有把握时 recommendation.action 用 none。"
+)
+
+
+def _llm_case_payload(
+    case: sqlite3.Row,
+    alerts: list[dict[str, Any]],
+    hits: list[dict[str, Any]],
+    entity_list: list[dict[str, str]],
+    window: dict[str, str],
+) -> dict[str, Any]:
+    """Compact, JSON-serialisable investigation context for the model."""
+
+    trimmed_alerts = [
+        {
+            "alert_id": alert.get("alert_id"),
+            "source": alert.get("source"),
+            "source_type": alert.get("source_type"),
+            "title": alert.get("title"),
+            "description": str(alert.get("description") or "")[:400],
+            "observed_at": alert.get("observed_at"),
+            "entities": alert.get("entities") or [],
+        }
+        for alert in alerts
+    ]
+    trimmed_hits = [
+        {
+            "source_type": hit.get("source_type"),
+            "observed_at": hit.get("observed_at"),
+            "event": hit.get("event"),
+        }
+        for hit in hits[:200]
+    ]
+    return {
+        "case_title": case["title"],
+        "case_severity": case["severity"],
+        "time_window": window,
+        "entities": entity_list,
+        "alerts": trimmed_alerts,
+        "platform_hits": trimmed_hits,
+    }
+
+
+def _llm_system_prompt(matched_playbooks: list[dict[str, Any]]) -> str:
+    prompt = _LLM_SYSTEM_PROMPT
+    context = playbooks_module.playbook_llm_context(matched_playbooks)
+    if context:
+        policy = playbooks_module.playbook_policy(matched_playbooks)
+        policy_line = ""
+        if policy:
+            policy_line = (
+                f"本案件命中的技能包建议处置动作区间为 "
+                f"{'/'.join(policy['actions'])}（{'/'.join(policy['risk_tiers'])}），"
+                "你的 recommendation.action 应落在该区间内，除非证据明确不支持；"
+                "偏离时请在 reason 中说明依据。"
+            )
+        prompt = (
+            f"{prompt}\n\n【技能包领域上下文】\n{context}"
+            + (f"\n\n【处置策略】{policy_line}" if policy_line else "")
+        )
+    return prompt
+
+
+def run_llm_analysis(
+    conn: sqlite3.Connection,
+    case: sqlite3.Row,
+    alerts: list[dict[str, Any]],
+    hits: list[dict[str, Any]],
+    entity_list: list[dict[str, str]],
+    window: dict[str, str],
+    analysis_mode: str | None,
+    matched_playbooks: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any] | None, str | None, str]:
+    """Attempt the model conclusion outside any DB transaction.
+
+    Returns ``(analysis_result, error, effective_mode)``.  ``analysis_result``
+    is the full :func:`llm.analyze_case` result (with ``analysis`` payload and
+    usage fields) or ``None`` when the model was not used or failed.
+    """
+
+    config = llm_module.get_config(conn)
+    effective_mode = analysis_mode or str(config.get("analysis_mode") or "auto")
+    if not llm_module.should_use_llm(conn, analysis_mode):
+        return None, None, effective_mode
+    try:
+        analysis = llm_module.analyze_case(
+            conn,
+            system_prompt=_llm_system_prompt(matched_playbooks or []),
+            user_prompt=canonical_json(
+                _llm_case_payload(case, alerts, hits, entity_list, window)
+            ),
+            required_keys=("summary", "severity", "recommendation"),
+        )
+        return analysis, None, effective_mode
+    except llm_module.LlmError as exc:
+        print(f"investigator: llm analysis failed: {exc}", file=sys.stderr)
+        return None, str(exc), effective_mode
+
+
+# ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
 
@@ -538,6 +654,7 @@ def run_investigation(
     case_id: str,
     trace_id: str,
     actor: str,
+    analysis_mode: str | None = None,
 ) -> dict[str, Any]:
     """Investigate one case on demand and return the summary contract."""
 
@@ -604,6 +721,11 @@ def run_investigation(
         except Exception as audit_exc:  # pragma: no cover - best effort
             print(f"investigator: failure audit failed: {audit_exc}", file=sys.stderr)
         raise
+
+    matched_playbooks = playbooks_module.match_playbooks(alerts)
+    llm_analysis, llm_error, effective_mode = run_llm_analysis(
+        conn, case, alerts, hits, entity_list, window, analysis_mode, matched_playbooks
+    )
 
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -685,6 +807,44 @@ def run_investigation(
                             "created_by": "agent:investigator",
                         },
                         {alert_evidence_id: alert_evidence_id},
+                        trace_id,
+                    )
+
+        if llm_analysis is not None:
+            analysis_payload = llm_analysis.get("analysis") or {}
+            summary_text = str(analysis_payload.get("summary") or "").strip()
+            if summary_text:
+                llm_claim_id = str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"soc-agent:{case_id}:claim:llm-analysis:{trace_id}",
+                    )
+                )
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM claims WHERE claim_id = ?", (llm_claim_id,)
+                    ).fetchone()
+                    is None
+                ):
+                    add_claim(
+                        conn,
+                        case_id,
+                        {
+                            "claim_key": f"llm-analysis:{trace_id}",
+                            "claim_type": "hypothesis",
+                            "text": summary_text[:2000],
+                            "entities": [
+                                f"{entity['type']}:{entity['value']}"
+                                for entity in entity_list
+                            ],
+                            "time_window": {
+                                "not_before": window["from"],
+                                "not_after": window["to"],
+                            },
+                            "links": [],
+                            "created_by": "agent:llm-investigator",
+                        },
+                        {},
                         trace_id,
                     )
 
@@ -793,6 +953,57 @@ def run_investigation(
             }
             for result in results
         ]
+        llm_audit: dict[str, Any] = {
+            "ok": llm_analysis is not None,
+            "analysis_mode": effective_mode,
+        }
+        if llm_analysis is not None:
+            analysis_payload = llm_analysis.get("analysis") or {}
+            llm_audit.update(
+                {
+                    "model": llm_analysis.get("model"),
+                    "input_tokens": llm_analysis.get("input_tokens"),
+                    "output_tokens": llm_analysis.get("output_tokens"),
+                    "latency_ms": llm_analysis.get("latency_ms"),
+                    "claims_count": len(analysis_payload.get("claims") or []),
+                    "severity": analysis_payload.get("severity"),
+                    "recommendation": analysis_payload.get("recommendation"),
+                }
+            )
+            policy_grade = playbooks_module.grade_recommendation(
+                matched_playbooks, analysis_payload.get("recommendation")
+            )
+            if policy_grade:
+                llm_audit["playbook_policy"] = policy_grade
+        if llm_error:
+            llm_audit["error"] = llm_error
+        if matched_playbooks:
+            append_audit(
+                conn,
+                case_id,
+                trace_id,
+                actor,
+                "investigate.playbook_matched",
+                {
+                    "playbooks": [
+                        {
+                            "id": entry["id"],
+                            "name": entry["name"],
+                            "version": entry["version"],
+                            "match_count": len(entry["matched_by"]),
+                        }
+                        for entry in matched_playbooks
+                    ],
+                },
+            )
+        append_audit(
+            conn,
+            case_id,
+            trace_id,
+            actor,
+            "investigate.llm_analysis",
+            llm_audit,
+        )
         append_audit(
             conn,
             case_id,
@@ -836,5 +1047,14 @@ def run_investigation(
         "platform_hits_total": platform_hits_total,
         "source_status": source_status,
         "claims": claims_summary,
+        "playbooks": [
+            {"id": entry["id"], "name": entry["name"], "match_count": len(entry["matched_by"])}
+            for entry in matched_playbooks
+        ],
+        "llm_analysis": {
+            "used": llm_analysis is not None,
+            "analysis_mode": effective_mode,
+            **({"error": llm_error} if llm_error else {}),
+        },
     }
 
