@@ -38,6 +38,7 @@ from ..deps import (
     trace_id as trace_id_dependency,
 )
 from ..errors import ApiError
+from .. import scenarios
 from ..jobs import run_investigation_job, sync_case_safe
 from ..schemas import (
     AlertIn,
@@ -125,6 +126,9 @@ def ingest_alert(
 
     case_id = str(uuid.uuid4())
     timestamp = core.now_iso()
+    scenario_id = scenarios.classify_scenario(
+        alert["rule_id"], alert["title"], alert["description"]
+    )
     if services.objects.enabled:
         try:
             object_ref = services.objects.put_alert_raw(
@@ -140,11 +144,12 @@ def ingest_alert(
         conn.execute(
             "INSERT INTO cases "
             "(id, title, status, severity, scenario_id, created_at, updated_at) "
-            "VALUES (?, ?, 'new', ?, NULL, ?, ?)",
+            "VALUES (?, ?, 'new', ?, ?, ?, ?)",
             (
                 case_id,
                 f"{alert['source']}: {alert['title']}",
                 alert["severity"],
+                scenario_id,
                 timestamp,
                 timestamp,
             ),
