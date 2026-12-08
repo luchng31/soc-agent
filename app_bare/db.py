@@ -94,7 +94,13 @@ def _connect_sqlite(path: Path) -> "Connection":
     text = str(path)
     if text != ":memory:":
         path.parent.mkdir(parents=True, exist_ok=True)
-    raw = sqlite3.connect(text, timeout=10, isolation_level=None)
+    # FastAPI runs sync dependencies and sync endpoints on different anyio
+    # worker threads (sequentially, never concurrently for one request), so
+    # the request-scoped connection crosses threads by design.  Concurrent
+    # access is still impossible: each request gets its own connection and
+    # background workers open theirs via connect().  WAL + busy timeout
+    # keep cross-connection writes safe.
+    raw = sqlite3.connect(text, timeout=10, isolation_level=None, check_same_thread=False)
     raw.row_factory = sqlite3.Row
     conn = Connection(raw, backend="sqlite")
     conn.execute("PRAGMA foreign_keys = ON")
