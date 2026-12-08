@@ -179,10 +179,35 @@ class LocalHandler(core.Handler):
         if path.startswith("/static/"):
             self._serve_static(f"static/{path[len('/static/'):]}", trace_id)
             return
+        if path == "/v1/auth/config":
+            self._send(200, {"mode": "token", "password_login": False}, trace_id)
+            return
         if not (path == "/v1" or path.startswith("/v1/")):
             self._error(404, "NOT_FOUND", "route not found", trace_id)
             return
         if not self._authorize("GET", path, trace_id):
+            return
+
+        if path == "/v1/llm/config":
+            from . import llm as llm_module
+
+            conn = core.connect()
+            try:
+                self._send(
+                    200,
+                    llm_module.masked_config(llm_module.get_config(conn)),
+                    trace_id,
+                )
+            finally:
+                conn.close()
+            return
+
+        if path == "/v1/playbooks":
+            self._get_playbooks(trace_id)
+            return
+
+        if path == "/v1/playbooks/match":
+            self._match_playbooks(trace_id)
             return
 
         match = re.fullmatch(rf"/v1/actions/({UUID_RE})", path)
@@ -211,6 +236,57 @@ class LocalHandler(core.Handler):
             return
 
         super()._route_get(trace_id)
+
+    def _get_playbooks(self, trace_id: str) -> None:
+        from . import playbooks as playbooks_module
+
+        entries, errors = playbooks_module.scan_playbooks()
+        items = [
+            {"file": entry["file"], **entry["playbook"]} for entry in entries
+        ]
+        self._send(
+            200,
+            {
+                "directory": playbooks_module.PLAYBOOK_DIR.name,
+                "count": len(items),
+                "playbooks": items,
+                "errors": errors,
+            },
+            trace_id,
+        )
+
+    def _match_playbooks(self, trace_id: str) -> None:
+        from . import playbooks as playbooks_module
+
+        query = parse_qs(urlparse(self.path).query)
+        rule_id = (query.get("rule_id", [""])[0] or "").strip()
+        title = (query.get("title", [""])[0] or "").strip()
+        description = (query.get("description", [""])[0] or "").strip()
+        source_type = (query.get("source_type", [""])[0] or "").strip()
+        if not (rule_id or title or description):
+            self._error(
+                400,
+                "VALIDATION_ERROR",
+                "one of rule_id, title or description is required",
+                trace_id,
+            )
+            return
+        alert = {
+            "alert_id": "playbook-dry-run",
+            "rule_id": rule_id,
+            "title": title,
+            "description": description,
+            "source_type": source_type,
+        }
+        matched = playbooks_module.match_playbooks([alert])
+        self._send(
+            200,
+            {
+                "matched": matched,
+                "policy": playbooks_module.playbook_policy(matched),
+            },
+            trace_id,
+        )
 
     def _get_case_detail(self, trace_id: str, case_id: str) -> None:
         try:
@@ -310,7 +386,74 @@ class LocalHandler(core.Handler):
     def _route_post(self, trace_id: str) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+
+        if path == "/v1/auth/session":
+            try:
+                body = self._read_json()
+            except core.ValidationError as exc:
+                self._error(400, "VALIDATION_ERROR", str(exc), trace_id)
+                return
+            token = body.get("token") if isinstance(body, dict) else None
+            if not isinstance(token, str) or not token.strip():
+                self._error(400, "VALIDATION_ERROR", "token is required", trace_id)
+                return
+            identity = core.auth.CURRENT_IDENTITY(token.strip())
+            if identity is None:
+                self._error(401, "UNAUTHORIZED", "invalid token", trace_id)
+                return
+            self._send(
+                200,
+                {"actor_id": identity.actor_id, "role": identity.role},
+                trace_id,
+            )
+            return
+
         if not self._authorize("POST", path, trace_id):
+            return
+
+        if path == "/v1/llm/config":
+            from . import llm as llm_module
+
+            try:
+                body = self._read_json()
+                if not isinstance(body, dict):
+                    raise core.ValidationError("request body must be a JSON object")
+                known = set(llm_module.CONFIG_FIELDS)
+                extra = set(body) - known
+                if extra:
+                    raise core.ValidationError(f"unknown fields: {sorted(extra)}")
+            except core.ValidationError as exc:
+                self._error(400, "VALIDATION_ERROR", str(exc), trace_id)
+                return
+            conn = core.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    saved = llm_module.save_config(conn, body, self._actor())
+                except ValueError as exc:
+                    conn.execute("ROLLBACK")
+                    self._error(400, "VALIDATION_ERROR", str(exc), trace_id)
+                    return
+                conn.execute("COMMIT")
+                self._send(200, saved, trace_id)
+            except sqlite3.Error as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                self._error(500, "INTERNAL", f"database error: {exc}", trace_id)
+            finally:
+                conn.close()
+            return
+
+        if path == "/v1/llm/test":
+            from . import llm as llm_module
+
+            conn = core.connect()
+            try:
+                self._send(200, llm_module.test_connection(conn), trace_id)
+            finally:
+                conn.close()
             return
 
         match = re.fullmatch(rf"/v1/cases/({UUID_RE})/claims/({UUID_RE})/verify", path)

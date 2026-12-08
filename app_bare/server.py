@@ -48,6 +48,7 @@ AGENT_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "005_agent.sql"
 TOOL_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "006_tool_calls.sql"
 CASE_OPS_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "007_case_ops.sql"
 RETENTION_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "008_retention.sql"
+LLM_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "009_llm.sql"
 POSTGRES_SCHEMA_PATH = BASE_DIR / "db" / "postgres" / "001_init.sql"
 ZERO_HASH = "0" * 64
 MAX_BODY = 2 * 1024 * 1024
@@ -296,6 +297,7 @@ def init_full_db(db_path: Path | str | None = None) -> None:
                 TOOL_SCHEMA_PATH,
                 CASE_OPS_SCHEMA_PATH,
                 RETENTION_SCHEMA_PATH,
+                LLM_SCHEMA_PATH,
             ):
                 if not schema_path.exists():
                     raise RuntimeError(f"schema not found: {schema_path}")
@@ -678,6 +680,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
 
+        if path == "/v1/auth/config":
+            self._send(200, {"mode": "token", "password_login": False}, trace_id)
+            return
+
         if path == "/healthz":
             try:
                 conn = connect()
@@ -940,6 +946,28 @@ class Handler(BaseHTTPRequestHandler):
     def _route_post(self, trace_id: str) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+
+        if path == "/v1/auth/session":
+            try:
+                body = self._read_json()
+            except ValidationError as exc:
+                self._error(400, "VALIDATION_ERROR", str(exc), trace_id)
+                return
+            token = body.get("token") if isinstance(body, dict) else None
+            if not isinstance(token, str) or not token.strip():
+                self._error(400, "VALIDATION_ERROR", "token is required", trace_id)
+                return
+            identity = auth.CURRENT_IDENTITY(token.strip())
+            if identity is None:
+                self._error(401, "UNAUTHORIZED", "invalid token", trace_id)
+                return
+            self._send(
+                200,
+                {"actor_id": identity.actor_id, "role": identity.role},
+                trace_id,
+            )
+            return
+
         if not self._authorize("POST", path, trace_id):
             return
 
