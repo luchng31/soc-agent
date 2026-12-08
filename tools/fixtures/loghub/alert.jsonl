@@ -1,0 +1,1 @@
+{"observed_at":"2026-11-05T00:59:00Z","source_type":"alert","event":{"source":"SIEM告警","event_type":"correlation","title":"关联告警-邮件附件落地后进程异常","内容":"邮件安全网关投递的附件 发票20261105.exe 在 workstation-77 落地并启动进程 svch0st.exe，触发SIEM关联规则。","涉及对象":["workstation-77","wangfang","发票20261105.exe"],"危险等级":"高"}}

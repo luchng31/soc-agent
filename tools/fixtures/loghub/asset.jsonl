@@ -1,0 +1,3 @@
+{"observed_at":"2026-11-05T00:00:00Z","source_type":"asset","event":{"source":"资产管理","event_type":"inventory","title":"资产台账-办公终端","主机名":"workstation-77","ip":"203.0.113.9","归属部门":"财务部","使用人":"wangfang","责任人":"liuyang","备注":"日常办公终端，非服务器，无对外服务","危险等级":"低"}}
+{"observed_at":"2026-11-05T00:01:00Z","source_type":"asset","event":{"source":"资产管理","event_type":"inventory","title":"资产台账-应用服务器","主机名":"server-22","ip":"10.20.0.5","归属部门":"运维部","责任人":"zhangwei","开放端口":"22,445,8080","备注":"内网应用服务器，仅办公网段可访问","危险等级":"低"}}
+{"observed_at":"2026-11-05T00:02:00Z","source_type":"asset","event":{"source":"资产管理","event_type":"inventory","title":"资产台账-核心交换区网段","网段":"10.20.0.0/24","归属部门":"运维部","责任人":"zhangwei","备注":"生产网段，禁止终端直连","危险等级":"低"}}
