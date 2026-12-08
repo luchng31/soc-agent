@@ -251,6 +251,7 @@ def approve_action(
             evidence_snapshot_hash=payload.evidence_snapshot_hash,
             reason=payload.reason,
             trace_id=trace_id,
+            super_admin=identity.is_super,
         )
         if payload.decision == "rejected" and payload.false_positive_registration:
             approval = item.get("approval") or {}

@@ -108,6 +108,7 @@ class Identity:
     actor_id: str
     role: str
     source: str = "static"
+    is_super: bool = False
 
 
 bearer = HTTPBearer(auto_error=False)
@@ -138,6 +139,13 @@ def _service_identity(settings: Settings, token: str) -> Identity | None:
 def verify_human_credentials(
     settings: Settings, username: str, password: str
 ) -> Identity | None:
+    if settings.verify_super_password(username, password):
+        return Identity(
+            actor_id=f"user:{settings.super_username}",
+            role=ADMIN,
+            source="password",
+            is_super=True,
+        )
     if not settings.verify_human_password(username, password):
         return None
     return Identity(
@@ -268,6 +276,7 @@ def create_session(
         {
             "actor_id": identity.actor_id,
             "role": identity.role,
+            "is_super": bool(identity.is_super),
             "exp": expires,
         },
         ensure_ascii=False,
@@ -300,7 +309,12 @@ def parse_session(settings: Settings, value: str | None) -> Identity | None:
         return None
     if expires < int(time.time()) or role not in KNOWN_ROLES or not actor:
         return None
-    return Identity(actor_id=actor, role=role, source="session")
+    return Identity(
+        actor_id=actor,
+        role=role,
+        source="session",
+        is_super=bool(payload.get("is_super")),
+    )
 
 
 def resolve_token(settings: Settings, token: str) -> Identity | None:

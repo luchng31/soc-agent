@@ -76,6 +76,9 @@ class Settings:
     human_username: str = ""
     human_password_salt: bytes = b""
     human_password_hash: bytes = b""
+    super_username: str = ""
+    super_password_salt: bytes = b""
+    super_password_hash: bytes = b""
     analyst_token: str = "bare-analyst-alpha7"
     approver_token: str = "bare-approver-beta3"
     admin_token: str = "bare-admin-gamma9"
@@ -176,6 +179,16 @@ class Settings:
         )
         return hmac.compare_digest(candidate, self.human_password_hash)
 
+    def verify_super_password(self, username: str, password: str) -> bool:
+        if not self.super_username or not self.super_password_hash:
+            return False
+        if not hmac.compare_digest(username.strip(), self.super_username):
+            return False
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), self.super_password_salt, 200_000
+        )
+        return hmac.compare_digest(candidate, self.super_password_hash)
+
     @classmethod
     def from_env(cls) -> "Settings":
         human_username = _env("SOC_HUMAN_USERNAME")
@@ -188,6 +201,16 @@ class Settings:
         else:
             human_password_salt = b""
             human_password_hash = b""
+        super_username = _env("SOC_SUPER_USERNAME")
+        super_password = os.environ.get("SOC_SUPER_PASSWORD", "")
+        if super_username and super_password:
+            super_password_salt = secrets.token_bytes(16)
+            super_password_hash = hashlib.pbkdf2_hmac(
+                "sha256", super_password.encode("utf-8"), super_password_salt, 200_000
+            )
+        else:
+            super_password_salt = b""
+            super_password_hash = b""
         llm_timeout = _float("SOC_LLM_TIMEOUT", 120.0)
         return cls(
             app_name=_env("SOC_APP_NAME", "SOC-Agent target stack"),
@@ -202,6 +225,9 @@ class Settings:
             human_username=human_username,
             human_password_salt=human_password_salt,
             human_password_hash=human_password_hash,
+            super_username=super_username,
+            super_password_salt=super_password_salt,
+            super_password_hash=super_password_hash,
             analyst_token=_env("SOC_ANALYST_TOKEN", "bare-analyst-alpha7"),
             approver_token=_env("SOC_APPROVER_TOKEN", "bare-approver-beta3"),
             admin_token=_env("SOC_ADMIN_TOKEN", "bare-admin-gamma9"),

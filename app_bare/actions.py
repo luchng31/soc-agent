@@ -470,11 +470,13 @@ def approve_action(
     reason: str = "",
     trace_id: str = "w5",
     now: datetime | None = None,
+    super_admin: bool = False,
 ) -> dict[str, Any]:
     """Approve or reject a pending L2 action.
 
-    The approver must differ from the requester; approval is bound to the
-    current evidence snapshot and expires after 30 minutes.
+    The approver must differ from the requester unless a super admin invokes
+    the override; approval is bound to the current evidence snapshot and
+    expires after 30 minutes.
     """
     if decision not in {"approved", "rejected"}:
         raise ValueError("decision must be approved or rejected")
@@ -501,7 +503,7 @@ def approve_action(
             raise InvalidTransition(
                 f"action {action_id} is {action['status']}, not pending_approval"
             )
-        if approver == action["requested_by"]:
+        if approver == action["requested_by"] and not super_admin:
             _audit_denied(
                 conn, action["case_id"], trace_id, action_id, "approve",
                 "approver_is_requester",
@@ -522,6 +524,8 @@ def approve_action(
         approval_id = str(uuid.uuid4())
         decided_at = now.isoformat()
         expires_at = approval_expiry(now) if decision == "approved" else None
+        self_approval_override = super_admin and approver == action["requested_by"]
+        recorded_approver = "policy:super" if self_approval_override else approver
         conn.execute(
             "INSERT INTO approvals "
             "(approval_id, action_id, decision, approver, reason, "
@@ -531,7 +535,7 @@ def approve_action(
                 approval_id,
                 action_id,
                 decision,
-                approver,
+                recorded_approver,
                 reason[:2000],
                 evidence_snapshot_hash,
                 decided_at,
@@ -555,6 +559,7 @@ def approve_action(
                 "decision": decision,
                 "evidence_snapshot_hash": evidence_snapshot_hash,
                 "expires_at": expires_at,
+                "super_admin_self_approval": bool(self_approval_override),
             },
         )
         result = get_action(conn, action_id)
