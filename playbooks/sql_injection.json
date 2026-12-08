@@ -1,0 +1,20 @@
+{
+  "id": "sql_injection",
+  "name": "SQL 注入",
+  "version": 1,
+  "match": {
+    "rule_ids": ["942100", "949110", "980130", "31106", "1000001", "1000002", "1000003"],
+    "patterns": ["(?i)union\\s+select", "(?i)sqlmap", "(?i)sleep\\s*\\(", "(?i)or\\s+1\\s*=\\s*1"],
+    "source_types": ["waf", "ndr"]
+  },
+  "investigation": {
+    "llm_context": "本案件命中 SQL 注入技能包。分析要点：1) 关注 WAF 命中的 CRS 规则链（如 942100 SQL 注入特征、949110 异常总分）与原始 payload 的解码形态；2) 关注 URI 路径、查询参数与注入点位置；3) ndr 侧关注同一源 IP 在时间窗内的探测序列（union/sleep/sqlmap 工具特征是自动化注入的强信号）；4) 区分探测性注入（少量 403/拦截）与成功注入（应用错误回显、异常响应码、后续数据外传）。",
+    "focus_entities": ["ip", "url", "domain"]
+  },
+  "response": {
+    "recommended_action": "block_ip",
+    "risk_tier": "L1",
+    "target_entity_type": "ip",
+    "escalation_hint": "若证据表明注入成功且伴随数据外传，建议人工评估升级为受控隔离主机。"
+  }
+}

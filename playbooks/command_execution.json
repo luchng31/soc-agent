@@ -1,0 +1,20 @@
+{
+  "id": "command_execution",
+  "name": "命令执行",
+  "version": 1,
+  "match": {
+    "rule_ids": ["100410", "100411", "100420", "100430"],
+    "patterns": ["(?i)suspicious\\s+command", "(?i)payload\\s+drop", "(?i)reverse\\s+shell", "(?i)webshell", "(?i)powershell\\s+-enc"],
+    "source_types": ["edr"]
+  },
+  "investigation": {
+    "llm_context": "本案件命中命令执行技能包。分析要点：1) 关注完整进程链：父进程、命令行参数（编码执行/下载器/解释器调用是高危信号）；2) 关注文件落盘行为（payload drop、临时目录写入、可执行文件创建）与后续持久化痕迹（计划任务、服务注册、启动项）；3) 关注进程与外部 IP 的网络连接（C2 回连特征）；4) EDR 告警的实体是主机侧实体（host/process/file），处置动作以主机隔离为主，不建议对该类告警使用 IP 封禁作为首选。",
+    "focus_entities": ["host", "process", "file", "ip"]
+  },
+  "response": {
+    "recommended_action": "isolate_host",
+    "risk_tier": "L2",
+    "target_entity_type": "host",
+    "escalation_hint": "确认恶意执行后受控隔离主机需人工审批；若涉及多台主机批量沦陷，同步上报应急流程。"
+  }
+}

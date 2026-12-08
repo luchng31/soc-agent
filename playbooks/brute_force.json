@@ -1,0 +1,20 @@
+{
+  "id": "brute_force",
+  "name": "暴力破解",
+  "version": 1,
+  "match": {
+    "rule_ids": ["5760", "5763", "2502", "5710", "5712"],
+    "patterns": ["(?i)failed\\s+password", "(?i)hydra", "(?i)invalid\\s+user", "(?i)authentication\\s+fail"],
+    "source_types": ["identity"]
+  },
+  "investigation": {
+    "llm_context": "本案件命中暴力破解技能包。分析要点：1) 关注认证失败的时间聚集度与频率（自动化工具呈规律性密集失败）；2) 关注被尝试的目标账户与来源 IP 的组合，判断是定向爆破还是撒网式扫描；3) 关键分界：失败序列之后是否出现成功登录（rule 5763/5710 类高等级告警表示爆破被识别），成功登录跟随意味着凭证可能已泄露；4) 单纯失败的默认处置是监控/封禁来源，确认凭证泄露后再考虑主机隔离。",
+    "focus_entities": ["ip", "user", "host"]
+  },
+  "response": {
+    "recommended_action": "block_ip",
+    "risk_tier": "L1",
+    "target_entity_type": "ip",
+    "escalation_hint": "若失败序列后出现成功登录（凭证疑似泄露），建议人工评估升级为受控隔离主机，并重置目标账户凭据。"
+  }
+}
