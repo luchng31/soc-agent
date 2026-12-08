@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Response
@@ -142,6 +145,78 @@ def healthz(
         "db": "ok",
         "db_backend": target_label(settings),
     }
+
+
+@router.get("/v1/system/metrics")
+def system_metrics(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
+    """Host CPU / memory / disk usage and process uptime, stdlib only."""
+
+    cpu_percent = _cpu_load_percent()
+    mem_percent = _memory_percent()
+    disk_percent = _disk_percent(settings.db_target)
+    worst = max(cpu_percent, mem_percent, disk_percent)
+    return {
+        "cpu": round(cpu_percent, 1),
+        "memory": round(mem_percent, 1),
+        "disk": round(disk_percent, 1),
+        "status": "error" if worst >= 90 else ("degraded" if worst >= 80 else "ok"),
+        "time": core.now_iso(),
+        "uptime_seconds": _uptime_seconds(),
+    }
+
+
+def _uptime_seconds() -> int:
+    try:
+        with open("/proc/uptime", encoding="ascii") as handle:
+            return int(float(handle.readline().split()[0]))
+    except (OSError, ValueError, IndexError):
+        try:
+            return int(time.time() - PROCESS_START_TIME)
+        except Exception:
+            return 0
+
+
+PROCESS_START_TIME = time.time()
+
+
+def _cpu_load_percent() -> float:
+    try:
+        load1, _load5, _load15 = os.getloadavg()
+    except OSError:
+        return 0.0
+    cpu_count = os.cpu_count() or 1
+    return min(100.0, load1 / cpu_count * 100.0)
+
+
+def _memory_percent() -> float:
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            fields: dict[str, float] = {}
+            for line in handle:
+                key, _, rest = line.partition(":")
+                fields[key.strip()] = float(rest.split()[0])
+        total = fields.get("MemTotal", 0.0)
+        available = fields.get("MemAvailable", fields.get("MemFree", 0.0))
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    if total <= 0:
+        return 0.0
+    return min(100.0, (total - available) / total * 100.0)
+
+
+def _disk_percent(db_target: str | Path) -> float:
+    path = Path(db_target)
+    if "://" in str(db_target):
+        path = Path("/")
+    try:
+        usage = os.statvfs(path)
+    except OSError:
+        return 0.0
+    total = usage.f_blocks * usage.f_frsize
+    free = usage.f_bavail * usage.f_frsize
+    if total <= 0:
+        return 0.0
+    return min(100.0, (total - free) / total * 100.0)
 
 
 @router.get("/readyz")
