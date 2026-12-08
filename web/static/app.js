@@ -60,7 +60,40 @@ const STATUS_OPTIONS = [
 
 const SEVERITY_OPTIONS = ["critical", "high", "medium", "low"];
 const SEVERITY_LABELS = { critical: "严重", high: "高", medium: "中", low: "低" };
+const TRUST_LABELS = { high: "高", medium: "中", low: "低" };
 const RISK_OPTIONS = ["L0", "L1", "L2", "L3"];
+const RISK_LABELS = {
+  L0: "只读查询",
+  L1: "可逆封禁·满足条件自动",
+  L2: "受控隔离·需人工审批",
+  L3: "高危阻断·不可执行",
+};
+const RULE_CATALOG = {
+  942100: { source: "OWASP CRS", name: "SQL 注入（libinjection）" },
+  949110: { source: "OWASP CRS", name: "入站异常分阻断" },
+  980130: { source: "OWASP CRS", name: "异常分关联总结" },
+  31106: { source: "Wazuh ModSecurity", name: "Web 攻击拦截" },
+  5760: { source: "Wazuh sshd", name: "认证失败" },
+  5763: { source: "Wazuh sshd", name: "爆破成功识别" },
+  2502: { source: "Wazuh syslog", name: "多次密码错误" },
+  5710: { source: "Wazuh sshd", name: "非存在用户登录" },
+  5712: { source: "Wazuh sshd", name: "非存在用户爆破" },
+  100410: { source: "本地 EDR", name: "进程创建" },
+  100411: { source: "本地 EDR", name: "可疑命令行落盘" },
+  100420: { source: "本地 EDR", name: "网络连接" },
+  1000001: { source: "本地 Suricata", name: "SQLi union 探测" },
+  1000002: { source: "本地 Suricata", name: "SQLi 布尔探测" },
+  1000003: { source: "本地 Suricata", name: "information_schema 探测" },
+  100430: { source: "未知", name: "未定义规则（请补全本地规则集）", undefined: true },
+};
+
+function ruleLabel(id) {
+  const key = String(id);
+  const entry = RULE_CATALOG[key];
+  if (!entry) return `${key} · 未收录规则`;
+  return `${key} · ${entry.source} · ${entry.name}`;
+}
+
 const RESOLUTION_OPTIONS = [
   ["true_positive", "确认事件"],
   ["false_positive", "误报"],
@@ -68,6 +101,7 @@ const RESOLUTION_OPTIONS = [
   ["risk_accepted", "接受风险"],
   ["other", "其他"],
 ];
+const RESOLUTION_LABELS = Object.fromEntries(RESOLUTION_OPTIONS);
 const ACTION_TYPES = [
   "isolate_host",
   "disable_user",
@@ -76,22 +110,86 @@ const ACTION_TYPES = [
   "kill_process",
   "remove_file",
 ];
+const ACTION_TYPE_LABELS = {
+  isolate_host: "隔离主机",
+  disable_user: "禁用账号",
+  block_domain: "封禁域名",
+  block_ip: "封禁 IP",
+  kill_process: "终止进程",
+  remove_file: "删除文件",
+};
+const ACTOR_LABELS = {
+  "service:worker": "系统服务",
+  "user:admin": "当前用户（管理员）",
+  "user:analyst": "当前用户（分析员）",
+  "user:approver": "当前用户（审批人）",
+  "policy:auto": "策略自动",
+};
+function actorLabel(actor) {
+  const id = String(actor || "");
+  if (!id) return "未知操作人";
+  if (ACTOR_LABELS[id]) return ACTOR_LABELS[id];
+  if (id.startsWith("user:")) return `当前用户（${id.slice(5)}）`;
+  if (id.startsWith("service:")) return `系统服务（${id.slice(8)}）`;
+  if (id.startsWith("policy:")) return "策略自动";
+  return "其他操作人";
+}
 const TARGET_TYPES = ["host", "user", "ip", "domain", "file", "process", "cloud_resource", "other"];
+const TARGET_TYPE_LABELS = {
+  host: "主机",
+  user: "用户",
+  ip: "IP",
+  domain: "域名",
+  file: "文件",
+  process: "进程",
+  cloud_resource: "云资源",
+  other: "其他",
+};
 
 const PRIORITY = {
-  critical: { key: "p1", badge: "P1 紧急", label: "紧急", rank: 0 },
-  high: { key: "p2", badge: "P2 高", label: "高", rank: 1 },
-  medium: { key: "p3", badge: "P3 中", label: "中", rank: 2 },
-  low: { key: "p4", badge: "P4 低", label: "低", rank: 3 },
+  critical: { key: "p1", badge: "紧急", label: "紧急", rank: 0 },
+  high: { key: "p2", badge: "高", label: "高", rank: 1 },
+  medium: { key: "p3", badge: "中", label: "中", rank: 2 },
+  low: { key: "p4", badge: "低", label: "低", rank: 3 },
 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 const ACTION_PRESETS = {
-  block_ip: { risk: "L1", target: "ip" },
-  block_domain: { risk: "L1", target: "domain" },
-  isolate_host: { risk: "L2", target: "host" },
-  disable_user: { risk: "L2", target: "user" },
-  kill_process: { risk: "L2", target: "process" },
-  remove_file: { risk: "L2", target: "file" },
+  block_ip: {
+    risk: "L1",
+    target: "ip",
+    params: { duration_hours: 24, direction: "both", reason: "SOC 应急处置" },
+    rollback: { action: "unblock_ip", note: "封禁到期或误报时解除" },
+  },
+  block_domain: {
+    risk: "L1",
+    target: "domain",
+    params: { duration_hours: 72, scope: "outbound", reason: "SOC 应急处置" },
+    rollback: { action: "unblock_domain", note: "封禁到期或误报时解除" },
+  },
+  isolate_host: {
+    risk: "L2",
+    target: "host",
+    params: { duration_minutes: 120, notify_user: false, reason: "SOC 应急处置" },
+    rollback: { action: "unisolate_host", note: "排查结束后解除隔离" },
+  },
+  disable_user: {
+    risk: "L2",
+    target: "user",
+    params: { disable_login: true, keep_sessions: false, reason: "SOC 应急处置" },
+    rollback: { action: "enable_user", note: "重置口令并恢复账号" },
+  },
+  kill_process: {
+    risk: "L2",
+    target: "process",
+    params: { force: true, reason: "SOC 应急处置" },
+    rollback: { action: "restore_previous_state", note: "进程不可恢复，需留存证据后执行" },
+  },
+  remove_file: {
+    risk: "L2",
+    target: "file",
+    params: { quarantine_dir: "quarantine", reason: "SOC 应急处置" },
+    rollback: { action: "restore_previous_state", note: "文件移入隔离区可恢复" },
+  },
 };
 
 const ESCAPES = {
@@ -112,6 +210,119 @@ function $(selector, root = document) {
 
 function $all(selector, root = document) {
   return Array.from(root.querySelectorAll(selector));
+}
+
+function enhanceSelects(root = document) {
+  $all("select[data-custom]", root).forEach((select) => {
+    if (select.dataset.enhanced === "1") return;
+    select.dataset.enhanced = "1";
+    buildCustomSelect(select);
+  });
+}
+
+function buildCustomSelect(select) {
+  const field = select.closest(".field") || select.parentElement;
+  if (!field) return;
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "select-trigger";
+  trigger.id = `${select.id}-trigger`;
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-controls", `${select.id}-listbox`);
+  const listbox = document.createElement("ul");
+  listbox.className = "select-listbox";
+  listbox.id = `${select.id}-listbox`;
+  listbox.setAttribute("role", "listbox");
+  listbox.hidden = true;
+  const syncFromSelect = () => {
+    const selected = select.options[select.selectedIndex];
+    trigger.querySelector(".select-value").textContent = selected ? selected.textContent : "";
+    trigger.classList.toggle("placeholder", !selected || selected.disabled);
+    listbox.innerHTML = Array.from(select.options)
+      .map(
+        (option, index) => `
+      <li role="option" data-index="${index}" aria-selected="${option.selected}"${option.disabled ? ' aria-disabled="true"' : ""} class="${option.selected ? "selected" : ""}${option.disabled ? "disabled" : ""}">${esc(option.textContent)}</li>`,
+      )
+      .join("");
+  };
+  trigger.innerHTML = '<span class="select-value"></span><span class="select-arrow" aria-hidden="true"></span>';
+  select.after(trigger);
+  field.appendChild(listbox);
+  select.classList.add("visually-hidden-select");
+  select.tabIndex = -1;
+  syncFromSelect();
+
+  const open = () => {
+    listbox.style.top = `${trigger.offsetTop + trigger.offsetHeight + 4}px`;
+    listbox.style.left = `${trigger.offsetLeft}px`;
+    listbox.style.minWidth = `${trigger.offsetWidth}px`;
+    listbox.style.width = "max-content";
+    listbox.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    field.classList.add("select-open");
+    const current = listbox.querySelector(".selected") || listbox.firstElementChild;
+    if (current) {
+      listbox.scrollTop = 0;
+      current.scrollIntoView({ block: "nearest" });
+    }
+  };
+  const close = () => {
+    listbox.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    field.classList.remove("select-open");
+  };
+  const choose = (index) => {
+    const option = select.options[index];
+    if (!option || option.disabled) return;
+    select.value = option.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    syncFromSelect();
+    close();
+    trigger.focus();
+  };
+
+  trigger.addEventListener("click", () => (listbox.hidden ? open() : close()));
+  listbox.addEventListener("click", (event) => {
+    const item = event.target.closest("li[role=option]");
+    if (item && !item.classList.contains("disabled")) choose(Number(item.dataset.index));
+  });
+  trigger.addEventListener("keydown", (event) => {
+    const options = Array.from(select.options);
+    const currentIndex = select.selectedIndex;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (listbox.hidden) {
+        open();
+        return;
+      }
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      for (let i = currentIndex + step; i >= 0 && i < options.length; i += step) {
+        if (!options[i].disabled) {
+          choose(i);
+          break;
+        }
+      }
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (listbox.hidden) open();
+      else close();
+    } else if (event.key === "Escape") {
+      if (!listbox.hidden) {
+        event.stopPropagation();
+        close();
+      }
+    } else if (event.key === "Tab") {
+      close();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!listbox.hidden && !field.contains(event.target)) close();
+  });
+  select.addEventListener("change", () => {
+    if (document.activeElement !== trigger || listbox.hidden) syncFromSelect();
+  });
+  select.addEventListener("input", () => syncFromSelect());
 }
 
 function getActor() {
@@ -142,7 +353,7 @@ function newIdempotencyKey(prefix = "ui") {
 }
 
 class ApiError extends Error {
-  constructor(message, { status = 0, code = "ERROR", traceId = "", details = null } = {}) {
+  constructor(message, { status = 0, code = "错误", traceId = "", details = null } = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -183,7 +394,7 @@ async function api(path, options = {}) {
       (error && error.message) || `HTTP ${response.status}`,
       {
         status: response.status,
-        code: (error && error.code) || "ERROR",
+        code: (error && error.code) || "错误",
         traceId: (error && error.trace_id) || "",
         details: (error && error.details) || null,
       },
@@ -215,7 +426,7 @@ async function apiText(path) {
 
 function errorMessage(error) {
   if (error instanceof ApiError) {
-    const trace = error.traceId ? ` · trace ${error.traceId}` : "";
+    const trace = error.traceId ? ` · 追踪 ${error.traceId}` : "";
     const details = error.details ? ` · ${JSON.stringify(error.details)}` : "";
     return `${error.code}: ${error.message}${details}${trace}`;
   }
@@ -254,7 +465,43 @@ function toast(message, kind = "success") {
 }
 
 function statusLabel(status) {
-  return STATUS_LABELS[status] || status || "unknown";
+  return STATUS_LABELS[status] || status || "未知";
+}
+
+const CLAIM_TYPE_LABELS = { observation: "观察", inference: "推断", impact: "影响" };
+const GRAPH_TYPE_LABELS = { case: "案件", action: "动作", claim: "判断", evidence: "证据", entity: "实体" };
+const EDGE_TYPE_LABELS = {
+  contains: "包含",
+  mentions: "提及",
+  about: "关于",
+  supports: "支持",
+  refutes: "反驳",
+  claim_about: "判断涉及",
+  justified_by: "依据",
+  targets: "目标",
+};
+
+const SCENARIO_NAMES = {
+  "web-attack": "Web 攻击",
+  "credential-abuse": "口令凭据滥用",
+  "c2-exfiltration": "远控外联/数据外传",
+  "intrusion-attempt": "入侵尝试/漏洞利用",
+  "phishing": "钓鱼邮件",
+  "account-anomaly": "账号异常行为",
+  "privilege-abuse": "越权/特权滥用",
+  "w4-excytin-incident-38": "ExCyTIn 演示场景",
+  other: "其他",
+};
+
+function scenarioDisplayName(scenarioId) {
+  const key = String(scenarioId || "");
+  return SCENARIO_NAMES[key] || key;
+}
+
+function scenarioLabel(scenarioId) {
+  const key = String(scenarioId || "");
+  const name = scenarioDisplayName(key);
+  return key ? `${name}` : "未标注";
 }
 
 function statusBadge(status) {
@@ -271,7 +518,7 @@ function priorityInfo(severity) {
 
 function priorityBadge(severity) {
   const info = priorityInfo(severity);
-  return `<span class="priority" data-priority="${info.key}">${esc(info.badge)}</span>`;
+  return `<span class="priority" data-priority="${info.key}">${esc(SEVERITY_LABELS[severity] || info.badge || severity || "—")}</span>`;
 }
 
 function riskRank(tier) {
@@ -319,14 +566,15 @@ function caseNextStep(caseData, actions) {
     (claim) => claim.status === "insufficient" || claim.status === "refuted",
   ).length;
   if (supported && !actions.length) return "可提议响应动作";
-  if (unresolved) return `${unresolved} 条 claim 待复核`;
+  if (unresolved) return `${unresolved} 条判断待复核`;
   if (caseData.status === "needs_human") return "需人工结论";
   if (caseData.status === "awaiting_approval") return "等待审批";
   return statusLabel(caseData.status);
 }
 
 function riskBadge(tier) {
-  return `<span class="badge" data-status="${esc(tier)}">${esc(tier || "—")}</span>`;
+  const text = RISK_LABELS[String(tier || "")] || tier || "—";
+  return `<span class="badge" data-status="${esc(tier)}" title="${esc(text)}">${esc(text)}</span>`;
 }
 
 function formatTime(value) {
@@ -412,8 +660,9 @@ function setBusy(button, label = "处理中…") {
 }
 
 function parseRoute() {
-  const raw = window.location.hash.replace(/^#\/?/, "");
-  const parts = raw.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+  const [pathPart, queryPart] = window.location.hash.replace(/^#\/?/, "").split("?");
+  const parts = pathPart.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+  const query = new URLSearchParams(queryPart || "");
   if (!parts.length) return { name: "dashboard" };
   if (parts[0] === "dashboard") return { name: "dashboard" };
   if (parts[0] === "cases" && parts[1]) {
@@ -423,9 +672,13 @@ function parseRoute() {
       view: parts[2] === "response" ? "response" : "investigation",
     };
   }
-  if (parts[0] === "cases") return { name: "cases" };
+  if (parts[0] === "cases") {
+    return { name: "cases", statusFilter: query.get("status") || "" };
+  }
   if (parts[0] === "approvals") return { name: "approvals" };
   if (parts[0] === "audit") return { name: "audit", caseId: parts[1] || "" };
+  if (parts[0] === "llm") return { name: "llm" };
+  if (parts[0] === "playbooks") return { name: "playbooks" };
   return { name: "dashboard" };
 }
 
@@ -441,6 +694,8 @@ function updateNav(route) {
     cases: "案件队列",
     approvals: "审批台",
     audit: "审计与报告",
+    llm: "模型配置",
+    playbooks: "规则编排",
   };
   let title = titles[active] || "工作台";
   if (route.name === "workspace") {
@@ -465,8 +720,121 @@ function renderRoute() {
     renderApprovalsView();
   } else if (route.name === "audit") {
     renderAuditView(route.caseId);
+  } else if (route.name === "llm") {
+    renderLlmConfigView();
+  } else if (route.name === "playbooks") {
+    renderPlaybooksView();
   } else {
-    renderCasesView();
+    renderCasesView(route.statusFilter || "");
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Sidebar system status & host metrics                                */
+/* ------------------------------------------------------------------ */
+
+const SYS_STATUS_INTERVAL_MS = 5000;
+const ENV_METRICS_INTERVAL_MS = 30000;
+let sysStatusTimer = null;
+let envMetricsTimer = null;
+
+function setSysStatus(state, label, title) {
+  const dot = $("#sys-status-dot");
+  const text = $("#sys-status-text");
+  if (!dot || !text) return;
+  dot.dataset.state = state;
+  text.textContent = label;
+  text.style.color = state === "up" ? "var(--ok)" : state === "down" ? "var(--danger)" : "";
+  const block = $("#sys-status");
+  if (block) block.title = title;
+}
+
+async function refreshSysStatus() {
+  try {
+    const payload = await api("/healthz");
+    const healthy = payload.status === "ok" && payload.db === "ok";
+    setSysStatus(
+      healthy ? "up" : "down",
+      healthy ? "正常" : "异常",
+      healthy
+        ? `healthz 正常 · ${formatDate(payload.time)}`
+        : "healthz 异常",
+    );
+  } catch {
+    setSysStatus("down", "异常", "healthz 请求失败");
+  }
+}
+
+function startSysStatusPolling() {
+  refreshSysStatus();
+  if (sysStatusTimer === null) {
+    sysStatusTimer = window.setInterval(refreshSysStatus, SYS_STATUS_INTERVAL_MS);
+  }
+}
+
+function stopSysStatusPolling() {
+  if (sysStatusTimer !== null) {
+    window.clearInterval(sysStatusTimer);
+    sysStatusTimer = null;
+  }
+}
+
+function formatUptime(totalSeconds) {
+  const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  if (days > 0) return `已运行：${days}天${hours}小时`;
+  if (hours > 0) return `已运行：${hours}小时`;
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (minutes > 0) return `已运行：${minutes}分钟`;
+  return "已运行：刚刚启动";
+}
+
+function renderEnvMetrics(payload) {
+  const uptimeLabel = $("#env-uptime-label");
+  if (uptimeLabel) uptimeLabel.textContent = formatUptime(payload.uptime_seconds);
+  const rows = [
+    ["cpu", payload.cpu],
+    ["mem", payload.memory],
+    ["disk", payload.disk],
+  ];
+  for (const [key, raw] of rows) {
+    const value = Math.round(Number(raw) || 0);
+    const fill = $(`#env-${key}-bar`);
+    const label = $(`#env-${key}-value`);
+    if (!fill || !label) continue;
+    fill.style.width = `${Math.max(0, Math.min(100, value))}%`;
+    const tone = value >= 90 ? "danger" : value >= 80 ? "warn" : "";
+    if (tone) fill.dataset.tone = tone;
+    else delete fill.dataset.tone;
+    label.textContent = `${value}%`;
+  }
+}
+
+async function refreshEnvMetrics() {
+  try {
+    renderEnvMetrics(await api("/v1/system/metrics"));
+  } catch {
+    const uptimeLabel = $("#env-uptime-label");
+    if (uptimeLabel) uptimeLabel.textContent = "已运行：—";
+    for (const key of ["cpu", "mem", "disk"]) {
+      const label = $(`#env-${key}-value`);
+      if (label) label.textContent = "—";
+    }
+  }
+}
+
+function startEnvMetricsPolling() {
+  refreshEnvMetrics();
+  if (envMetricsTimer === null) {
+    envMetricsTimer = window.setInterval(refreshEnvMetrics, ENV_METRICS_INTERVAL_MS);
+  }
+}
+
+function stopEnvMetricsPolling() {
+  if (envMetricsTimer !== null) {
+    window.clearInterval(envMetricsTimer);
+    envMetricsTimer = null;
   }
 }
 
@@ -474,40 +842,45 @@ function renderRoute() {
 /* Case queue                                                          */
 /* ------------------------------------------------------------------ */
 
-async function renderCasesView() {
+async function renderCasesView(routeStatus = "") {
   const token = ++viewToken;
+  if (routeStatus && STATUS_OPTIONS.includes(routeStatus)) {
+    caseFilters.status = routeStatus;
+  }
   const filters = caseFilters;
   app.innerHTML = `
     <section class="page">
       <div class="page-head">
         <div>
           <h1>案件队列</h1>
-          <p>从告警到证据、claim、受控动作的单一工作队列；默认按优先级排序。</p>
         </div>
         <button type="button" id="refresh-cases">刷新</button>
       </div>
       <form class="toolbar" id="case-filters">
-        <div class="field">
+        <div class="field select-field">
           <label for="filter-status">状态</label>
-          <select id="filter-status" name="status">
+          <select id="filter-status" name="status" data-custom>
             <option value="">全部状态</option>
             ${options(STATUS_OPTIONS, filters.status)}
           </select>
         </div>
-        <div class="field">
+        <div class="field select-field">
           <label for="filter-severity">严重度</label>
-          <select id="filter-severity" name="severity">
+          <select id="filter-severity" name="severity" data-custom>
             <option value="">全部严重度</option>
-            ${options(SEVERITY_OPTIONS, filters.severity, (value) => value)}
+            ${options(SEVERITY_OPTIONS, filters.severity, (value) => SEVERITY_LABELS[value] || value)}
           </select>
         </div>
-        <div class="field wide">
-          <label for="filter-scenario">场景 ID</label>
-          <input id="filter-scenario" name="scenario_id" value="${esc(filters.scenario_id)}" placeholder="例如 w4-excytin-incident-38" spellcheck="false">
+        <div class="field select-field filter-scenario">
+          <label for="filter-scenario">事件场景</label>
+          <select id="filter-scenario" name="scenario_id" data-custom>
+            <option value="">全部场景</option>
+            <option value="__loading__" disabled>加载中…</option>
+          </select>
         </div>
-        <div class="field">
+        <div class="field select-field">
           <label for="filter-limit">数量</label>
-          <select id="filter-limit" name="limit">
+          <select id="filter-limit" name="limit" data-custom>
             ${["20", "50", "100"].map((value) => `<option value="${value}"${value === filters.limit ? " selected" : ""}>${value}</option>`).join("")}
           </select>
         </div>
@@ -518,6 +891,8 @@ async function renderCasesView() {
       <div id="case-results"><p class="loading">正在加载案件...</p></div>
     </section>
   `;
+
+  enhanceSelects(app);
 
   const form = $("#case-filters");
   form.addEventListener("submit", (event) => {
@@ -537,6 +912,43 @@ async function renderCasesView() {
     renderCasesView();
   });
   $("#refresh-cases").addEventListener("click", () => renderCasesView());
+
+  const scenarioSelect = $("#filter-scenario");
+  if (scenarioSelect) {
+    api("/v1/cases?limit=100")
+      .then((data) => {
+        if (token !== viewToken) return;
+        const counts = new Map();
+        for (const item of Array.isArray(data.items) ? data.items : []) {
+          const key = String(item.scenario_id || "");
+          counts.set(key, (counts.get(key) || 0) + 1);
+        }
+        const current = String(scenarioSelect.value || "");
+        const entries = [...counts.entries()].sort(
+          (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+        );
+        scenarioSelect.innerHTML =
+          '<option value="">全部场景</option>' +
+          entries
+            .map(([key, count]) => {
+              const label = key
+                ? `${scenarioDisplayName(key)}（${count}）`
+                : `未标注（${count}）`;
+              return `<option value="${esc(key)}"${key === current ? " selected" : ""}>${esc(label)}</option>`;
+            })
+            .join("");
+        scenarioSelect.value = current;
+        if (![...scenarioSelect.options].some((o) => o.value === current)) {
+          scenarioSelect.value = "";
+        }
+        scenarioSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      })
+      .catch(() => {
+        if (token !== viewToken) return;
+        scenarioSelect.innerHTML = '<option value="">全部场景</option>';
+        scenarioSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+  }
 
   const query = new URLSearchParams();
   if (filters.status) query.set("status", filters.status);
@@ -574,33 +986,29 @@ function renderCaseResults(items) {
   const attention = !sorted.length
     ? ""
     : counts.priority
-      ? `<p class="attention" data-tone="alert"><span class="dot" aria-hidden="true"></span>${counts.priority} 件 P1/P2 高优先级案件，优先处置。</p>`
-      : `<p class="attention"><span class="dot" aria-hidden="true"></span>当前最高优先级 ${esc(highest.badge)} · ${pending} 件待处理</p>`;
+      ? `<p class="attention" data-tone="alert"><span class="dot" aria-hidden="true"></span>${counts.priority} 件严重或高级别案件，优先处置。</p>`
+      : `<p class="attention"><span class="dot" aria-hidden="true"></span>当前最高级别 ${esc(highest.label)} · ${pending} 件待处理</p>`;
   summary.innerHTML = `
     <div class="overview">
       <div class="overview-item"><span>筛选结果</span><strong>${counts.total}</strong></div>
-      <div class="overview-item"><span>P1 / P2</span><strong class="${counts.priority ? "alert" : ""}">${counts.priority}</strong></div>
+      <div class="overview-item"><span>严重/高级别</span><strong class="${counts.priority ? "alert" : ""}">${counts.priority}</strong></div>
       <div class="overview-item"><span>需人工</span><strong class="warn">${counts.needsHuman}</strong></div>
       <div class="overview-item"><span>等待审批</span><strong>${counts.approval}</strong></div>
     </div>
     ${attention}
   `;
   if (!sorted.length) {
-    results.innerHTML = `<section class="surface">${emptyState("没有匹配的案件。调整筛选条件，或先运行本地 demo seed。")}</section>`;
+    results.innerHTML = `<section class="surface">${emptyState("没有匹配的案件。调整筛选条件，或先运行本地演示数据。")}</section>`;
     return;
   }
   results.innerHTML = `
     <section class="surface">
-      <div class="surface-head">
-        <h2>案件</h2>
-        <span class="meta">优先级 · 关注状态 · 更新时间</span>
-      </div>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th>案件</th>
-              <th>优先级</th>
+              <th>紧急度</th>
               <th>状态</th>
               <th>严重度</th>
               <th>证据 / 告警</th>
@@ -622,14 +1030,13 @@ function caseRow(item) {
   return `
     <tr data-priority="${info.key}">
       <td>
-        <a class="case-link" href="#/cases/${encodePath(item.case_id)}">${esc(item.title || item.case_id)}</a>
-        <span class="sub mono">${esc(shortId(item.case_id))}</span>
+        <a class="case-link" href="#/cases/${encodePath(item.case_id)}">${esc(item.title || "未命名案件")}</a>
       </td>
       <td>${priorityBadge(item.severity)}</td>
       <td>${statusBadge(item.status)}</td>
       <td>${severityBadge(item.severity)}</td>
       <td class="num">${Number(item.evidence_count || 0)} / ${Number(item.alert_count || 0)}</td>
-      <td class="mono">${item.scenario_id ? esc(item.scenario_id) : '<span class="muted">—</span>'}</td>
+      <td>${esc(scenarioLabel(item.scenario_id))}</td>
       <td class="num" title="${esc(item.updated_at || "")}">${formatTime(item.updated_at)}</td>
     </tr>
   `;
@@ -653,7 +1060,6 @@ async function renderWorkspaceView(caseId, view = "investigation") {
     app.innerHTML = `
       <section class="page">
         ${caseHeaderHtml(caseData, actions, mode, snapshot)}
-        ${caseOpsHtml(caseData)}
         ${mode === "response" ? responseHtml(caseData, report, graph) : investigationHtml(caseData, report, graph, snapshot)}
       </section>
     `;
@@ -682,13 +1088,11 @@ function caseHeaderHtml(caseData, actions, mode, snapshot) {
           <span class="crumbs-sep" aria-hidden="true">/</span>
           <span>${mode === "response" ? "响应" : "调查"}</span>
         </div>
-        <h1>${esc(caseData.title || caseData.case_id)}</h1>
+        <h1>${esc(caseData.title || "未命名案件")}</h1>
         <div class="meta-row">
           ${statusBadge(caseData.status)}
           ${severityBadge(caseData.severity)}
-          ${caseData.scenario_id ? `<span class="mono">${esc(caseData.scenario_id)}</span>` : ""}
-          <span>版本 ${esc(caseData.state_version)}</span>
-          <span class="mono">${esc(caseData.case_id)}</span>
+          ${caseData.scenario_id ? `<span class="mono">${esc(scenarioLabel(caseData.scenario_id))}</span>` : ""}
         </div>
         <p class="case-conclusion"><span class="ai-tag">AI</span>${esc(snapshot.headline)}</p>
         <div class="next-step">
@@ -697,7 +1101,9 @@ function caseHeaderHtml(caseData, actions, mode, snapshot) {
         </div>
       </div>
       <div class="case-head-actions">
-        <button type="button" id="refresh-workspace" data-refresh-workspace>刷新</button>
+        ${caseData.status === "new" ? `<button type="button" id="btn-triage" data-triage-case>分诊</button>` : ""}
+        ${caseData.status === "triaged" ? `<button type="button" id="btn-investigate" data-start-investigation>启动调查</button>` : ""}
+        ${caseData.status === "investigating" ? `<button type="button" id="btn-investigate-now" data-investigate-now>立即调查</button> ` : ""}<button type="button" id="refresh-workspace" data-refresh-workspace>刷新</button>
       </div>
     </header>
     <nav class="case-tabs" aria-label="案件视图">
@@ -780,20 +1186,20 @@ function buildAiSnapshot(caseData, report, graph) {
   const alerCount = Number(caseData.alert_count || evidence.length || 0);
   const reasons = [];
   if (covered >= 3) reasons.push(`同一事件覆盖 ${covered} 个攻击阶段，执行、持久化与影响面相互印证。`);
-  if (supported.length) reasons.push(`${supported.length} 条关键判断由 EDR 证据支持，Claim 平均置信度 ${avg}%。`);
+  if (supported.length) reasons.push(`${supported.length} 条关键判断由 EDR 证据支持，判断平均置信度 ${avg}%。`);
   if (hosts.length > 1) reasons.push(`影响范围跨 ${hosts.length} 台主机，不能按单点告警处理。`);
   if (insufficient.length) reasons.push(`${insufficient.length} 条判断仍为证据不足，影响边界需要人工确认。`);
   if (refuted.length) reasons.push(`${refuted.length} 条扩大化假设已被反证，AI 结论已收窄。`);
   const headline = covered >= 3 ? "已还原多阶段攻击链，建议立即人工复核" : "发现可疑活动，建议补充证据后处置";
-  let recommendation = "继续补充证据，达到 supported 后再提议处置。";
+  let recommendation = "继续补充证据，达到已支持后再提议处置。";
   if (caseData.status === "closed") recommendation = "保留证据快照与审计链，作为复盘样本。";
   else if (caseData.status === "awaiting_approval") recommendation = "动作等待人工审批；批准后按回滚计划执行。";
-  else if (supported.length >= 2 && hosts.length) recommendation = `优先隔离 ${hosts[0]}（L2 审批），核查计划任务与自启动项；暂不执行不可逆动作。`;
+  else if (supported.length >= 2 && hosts.length) recommendation = `优先隔离 ${hosts[0]}（需人工审批），核查计划任务与自启动项；暂不执行不可逆动作。`;
   const steps = [
     ["告警归并", `${alerCount} 条告警 → 1 个案件`, "去重与聚合"],
     ["实体提取", `${hosts.length} 主机 · ${users.length} 账号 · ${ips.length} IP`, "资产与身份关联"],
-    ["假设生成", `${claims.length} 条 Claim`, "observation / inference / impact"],
-    ["证据验证", `${supported.length} supported · ${refuted.length} refuted · ${insufficient.length} insufficient`, "CEV 证据约束"],
+    ["假设生成", `${claims.length} 条判断`, "观察 / 推断 / 影响"],
+    ["证据验证", `${supported.length} 已支持 · ${refuted.length} 已反驳 · ${insufficient.length} 证据不足`, "CEV 证据约束"],
     ["处置建议", caseData.status === "awaiting_approval" ? "等待审批" : "人工复核", "保留回滚路径"],
   ];
   return { claims, evidence, hosts, users, ips, domains, files, processes, stages, covered, supported, refuted, insufficient, avg, headline, reasons: reasons.slice(0, 4), recommendation, steps };
@@ -844,7 +1250,7 @@ function attackDetailHtml(stage) {
   const rows = stage.rows.map((evidence) => `
     <li class="attack-evidence-row">
       <p class="attack-evidence-summary">${esc(evidence.summary || "")}</p>
-      <div class="attack-evidence-meta"><span class="mono">${esc(evidence.source_type || "unknown")} · ${esc(evidence.trust || "unknown")} · ${esc(formatDate(evidence.observed_at))}</span><span class="mono attack-evidence-id">${esc(shortId(evidence.evidence_id))}</span></div>
+      <div class="attack-evidence-meta"><span class="mono">${esc(playbookSourceLabel(evidence.source_type) || "未知来源")} · ${esc(TRUST_LABELS[evidence.trust] || "未知等级")} · ${esc(formatDate(evidence.observed_at))}</span></div>
     </li>`).join("");
   const hint = stage.rows.length > 5 ? `<p class="attack-scroll-hint">共 ${stage.rows.length} 条证据，列表内可滚动查看</p>` : "";
   return `<div class="attack-detail" id="${esc(id)}" data-attack-detail="${esc(stage.key)}" role="region" aria-labelledby="attack-card-${esc(stage.key)}" hidden>${heading}<ul class="attack-evidence-list">${rows}</ul>${hint}</div>`;
@@ -895,74 +1301,12 @@ function attackPathHtml(s) {
 
 function entityMapHtml(s) {
   const groups = [
-    ["受影响资产", s.hosts.concat(s.users), "asset"],
-    ["执行与持久化", [...new Set(s.files.concat(s.processes))], "behavior"],
-    ["外部与影响", s.ips.concat(s.domains), "external"],
+    { label: "受影响资产", items: s.hosts.concat(s.users), kind: "asset" },
+    { label: "执行与持久化", items: [...new Set(s.files.concat(s.processes))], kind: "behavior" },
+    { label: "外部与影响", items: s.ips.concat(s.domains), kind: "external" },
   ];
-  return `<section class="entity-map"><div class="surface-head"><div><h2>关键实体</h2></div><span class="meta">已折叠为 3 组</span></div><div class="entity-grid">${groups.map(([label, items, kind]) => `<div class="entity-group"><h3>${label}<span>${items.length}</span></h3><div class="entity-chips">${items.slice(0, 6).map((v) => `<span class="entity-chip" data-kind="${kind}" title="${esc(v)}">${esc(v)}</span>`).join("")}${items.length > 6 ? `<span class="entity-more">+${items.length - 6}</span>` : ""}</div></div>`).join("")}</div></section>`;
-}
-
-function toDateTimeLocal(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function commentsHtml(items) {
-  if (!Array.isArray(items) || !items.length) {
-    return '<p class="muted small">还没有评论。</p>';
-  }
-  return items
-    .map(
-      (item) => `
-        <article class="comment">
-          <div class="comment-meta">
-            <strong>${esc(item.author || "unknown")}</strong>
-            <span class="mono small">${esc(formatTime(item.created_at))}</span>
-          </div>
-          <p>${esc(item.body || "")}</p>
-        </article>
-      `,
-    )
-    .join("");
-}
-
-async function loadCaseComments(caseId) {
-  const list = $("#comments-list");
-  if (!list) return;
-  try {
-    const data = await api(`/v1/cases/${encodePath(caseId)}/comments`);
-    list.innerHTML = commentsHtml(data.items || []);
-  } catch (error) {
-    list.innerHTML = `<p class="muted small">${esc(errorMessage(error))}</p>`;
-  }
-}
-
-function caseOpsHtml(caseData) {
-  const tags = Array.isArray(caseData.tags) ? caseData.tags.join(", ") : "";
-  return `
-    <section class="surface case-ops" aria-label="案件运营">
-      <div class="surface-head">
-        <h2>案件运营</h2>
-        <span class="meta">owner / SLA / 标签 / 评论</span>
-      </div>
-      <form id="case-ops-form" class="case-ops-grid">
-        <label class="field"><span>负责人</span><input name="assignee" value="${esc(caseData.assignee || "")}" placeholder="user:analyst" autocomplete="off"></label>
-        <label class="field"><span>SLA 截止</span><input type="datetime-local" name="sla_due_at" value="${esc(toDateTimeLocal(caseData.sla_due_at))}"></label>
-        <label class="field"><span>标签</span><input name="tags" value="${esc(tags)}" placeholder="p1, edr" autocomplete="off"></label>
-        <button type="submit" class="primary">保存</button>
-      </form>
-      <div class="case-ops-comments">
-        <div class="comments-list" id="comments-list"><p class="muted small">正在加载评论...</p></div>
-        <form id="comment-form" class="comment-form">
-          <label class="field"><span>新增评论</span><textarea name="body" rows="3" maxlength="4000" placeholder="记录调查判断、交接说明或处置结果"></textarea></label>
-          <div class="form-actions"><button type="submit" class="ghost">添加评论</button></div>
-        </form>
-      </div>
-    </section>
-  `;
+  entityGroupsCache = groups;
+  return `<section class="entity-map"><div class="surface-head"><div><h2>关键实体</h2></div><span class="meta">已折叠为 3 组</span></div><div class="entity-grid">${groups.map(({ label, items, kind }, index) => `<div class="entity-group"><h3>${label}<span>${items.length} 项</span></h3><div class="entity-chips">${items.slice(0, 6).map((v) => `<span class="entity-chip" data-kind="${kind}" title="${esc(v)}">${esc(v)}</span>`).join("")}${items.length > 6 ? `<button type="button" class="entity-more" data-entity-group="${index}" title="点击查看该组全部 ${items.length} 项" aria-label="查看${label}全部 ${items.length} 项">+${items.length - 6}</button>` : ""}</div></div>`).join("")}</div></section>`;
 }
 
 function investigationHtml(caseData, report, graph, s) {
@@ -971,8 +1315,8 @@ function investigationHtml(caseData, report, graph, s) {
   const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph.edges) ? graph.edges : [];
   return `<div class="view-body">
-    <div class="triage-grid">${aiBriefHtml(s)}${analysisChainHtml(s)}</div>
     ${attackPathHtml(s)}
+    <div class="triage-grid">${aiBriefHtml(s)}${analysisChainHtml(s)}</div>
     ${entityMapHtml(s)}
     <section class="surface">
       <div class="split-grid"><div class="split-col"><div class="surface-head"><h2>判断</h2><span class="meta">${claims.length} 条</span></div>${claims.length ? claims.map(claimCard).join("") : emptyState("该案件还没有判断结论。")}</div><div class="split-col"><div class="surface-head"><h2>证据</h2><span class="meta">${evidence.length} 条</span></div>${evidence.length ? evidence.map(evidenceCard).join("") : emptyState("该案件还没有证据。")}</div></div>
@@ -1040,15 +1384,12 @@ function decisionPanel(caseData, claims) {
         <span class="meta">快照</span>
       </div>
       <div class="decision-metrics">
-        <div class="metric"><span>supported 支持</span><strong class="ok">${counts.supported}</strong></div>
-        <div class="metric"><span>refuted 反驳</span><strong class="alert">${counts.refuted}</strong></div>
-        <div class="metric"><span>insufficient 不足</span><strong class="warn">${counts.insufficient}</strong></div>
+        <div class="metric"><span>已支持</span><strong class="ok">${counts.supported}</strong></div>
+        <div class="metric"><span>已反驳</span><strong class="alert">${counts.refuted}</strong></div>
+        <div class="metric"><span>证据不足</span><strong class="warn">${counts.insufficient}</strong></div>
       </div>
-      <p class="small muted">
-        证据快照
-        <span class="mono hash" title="${esc(caseData.evidence_snapshot_hash || "")}">${esc(shortHash(caseData.evidence_snapshot_hash, 24))}</span>
-      </p>
-      <p class="small muted">当前共 ${claims.length} 条判断；只有状态为 supported 的判断可作为动作依据。</p>
+      <p class="small muted">已绑定证据快照</p>
+      <p class="small muted">当前共 ${claims.length} 条判断；只有状态为已支持的判断可作为动作依据。</p>
     </section>
   `;
 }
@@ -1063,17 +1404,16 @@ function claimCard(claim) {
       <div class="card-top">
         <div>
           <div class="card-title">${esc(claim.text)}</div>
-          <div class="small muted mono">${esc(claim.claim_id)}</div>
         </div>
         ${statusBadge(claim.status)}
       </div>
       <p class="small muted">
-        ${esc(claim.claim_type)} · 置信度 ${confidence}% · 支持 ${claim.evidence_ids.length}
+        ${esc(CLAIM_TYPE_LABELS[claim.claim_type] || claim.claim_type || "判断")} · 置信度 ${confidence}% · 支持 ${claim.evidence_ids.length}
         · 反证 ${claim.counter_evidence_ids.length}
       </p>
       ${claim.verifier_notes ? (/^\s*[\[{]/.test(claim.verifier_notes) ? `<details class="claim-checks"><summary class="small muted">校验明细</summary><pre class="event-payload small">${esc(claim.verifier_notes)}</pre></details>` : `<p class="small">${esc(claim.verifier_notes)}</p>`) : ""}
       <div class="button-row">
-        <button type="button" data-verify-claim="${esc(claim.claim_id)}">${claim.verified_at ? "重新验证" : "验证 claim"}</button>
+        <button type="button" data-verify-claim="${esc(claim.claim_id)}">${claim.verified_at ? "重新验证" : "验证判断"}</button>
         ${verified}
       </div>
     </article>
@@ -1085,12 +1425,10 @@ function evidenceCard(evidence) {
   return `
     <details class="evidence-card">
       <summary>
-        <span>${esc(evidence.summary || evidence.evidence_id)}</span>
-        <span class="badge">${esc(evidence.source_type)} / ${esc(evidence.trust)}</span>
+        <span>${esc(evidence.summary || "未命名证据")}</span>
+        <span class="badge">${esc(playbookSourceLabel(evidence.source_type) || "未知来源")} / ${esc(TRUST_LABELS[evidence.trust] || "未知等级")}</span>
       </summary>
-      <p class="small muted">${esc(evidence.source_group)} · 观察时间 ${formatDate(evidence.observed_at)}</p>
-      <div class="small mono hash">${esc(evidence.content_hash)}</div>
-      <div class="small muted">evidence_id: ${esc(evidence.evidence_id)}</div>
+      <p class="small muted">${esc(playbookSourceLabel(evidence.source_group) || "未知来源")} · 观察时间 ${formatDate(evidence.observed_at)}</p>
       ${entities.length ? `<div class="small muted">实体：${entities.map((entity) => `<span class="mono">${esc(entity)}</span>`).join(", ")}</div>` : ""}
     </details>
   `;
@@ -1104,7 +1442,7 @@ function actionCard(action, caseData) {
   const approval = action.approval
     ? `
       <p class="small muted">
-        审批：${esc(action.approval.decision)} · 审批人 ${esc(String(action.approval.approver || "").startsWith("policy:") ? "策略自动批准（高置信度）" : action.approval.approver)}
+        审批：${esc(statusLabel(action.approval.decision))} · 审批人 <span title="${esc(action.approval.approver || "")}">${esc(String(action.approval.approver || "").startsWith("policy:") ? "策略自动批准（高置信度）" : actorLabel(action.approval.approver))}</span>
         ${action.approval.expires_at ? ` · 过期时间 ${formatTime(action.approval.expires_at)}` : ""}
       </p>
     `
@@ -1113,16 +1451,14 @@ function actionCard(action, caseData) {
     <article class="action-card">
       <div class="card-top">
         <div>
-          <div class="card-title">${esc(action.action_type)}</div>
-          <div class="small mono">${esc(action.action_id)}</div>
+          <div class="card-title">${esc(ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作")}</div>
         </div>
         <div>${riskBadge(action.risk_tier)} ${statusBadge(action.status)}</div>
       </div>
       <p class="small muted">
-        目标 <span class="mono">${esc(target.type || "?")}:${esc(target.value || "?")}</span>
-        · 申请人 ${esc(action.requested_by)}
+        目标 <span class="mono">${esc(TARGET_TYPE_LABELS[target.type] || target.type || "?")}:${esc(target.value || "?")}</span>
+        · 申请人 <span title="${esc(action.requested_by)}">${esc(actorLabel(action.requested_by))}</span>
       </p>
-      <div class="small muted">快照 <span class="mono hash">${esc(shortHash(action.evidence_snapshot_hash, 22))}</span></div>
       ${approval}
       ${action.error ? `<p class="small error-text">${esc(action.error)}</p>` : ""}
       ${action.rollback_plan ? `<details class="small"><summary>回滚计划</summary><pre class="event-payload">${esc(JSON.stringify(action.rollback_plan, null, 2))}</pre></details>` : ""}
@@ -1156,7 +1492,7 @@ function proposePanel(caseData, claims, graph) {
           return `<option value="${esc(claim.claim_id)}"${index === 0 ? " selected" : ""}>${esc(claim.text.slice(0, 70))} · ${confidence}%</option>`;
         })
         .join("")
-    : '<option value="">没有 status=supported 的 claim</option>';
+    : '<option value="">没有状态为已支持的判断</option>';
   const nodes = Array.isArray(graph && graph.nodes) ? graph.nodes : [];
   const entities = nodes.filter((node) => node.type === "entity");
   const seen = new Set();
@@ -1168,7 +1504,7 @@ function proposePanel(caseData, claims, graph) {
     const key = `${type}:${value}`;
     if (value && !seen.has(key)) {
       seen.add(key);
-      targetValues.push(`<option value="${esc(value)}">${esc(type)}</option>`);
+      targetValues.push(`<option value="${esc(value)}">${esc(TARGET_TYPE_LABELS[type] || type)}</option>`);
     }
   }
   const initial = ACTION_PRESETS.isolate_host;
@@ -1176,46 +1512,47 @@ function proposePanel(caseData, claims, graph) {
     <section class="surface">
       <div class="surface-head">
         <h2>提议动作</h2>
-        <span class="meta">仅 supported claim · L2 审批 / L3 策略阻断</span>
+        <span class="meta">仅已支持的判断 · 中风险需审批 / 高风险策略阻断</span>
       </div>
       ${supported.length ? "" : `
         <p class="notice">
-          当前没有状态为 supported 的 claim，无法提议动作。请先在
-          <a href="#/cases/${encodePath(caseData.case_id)}">调查视图</a>完成 claim 验证。
+          当前没有状态为已支持的判断，无法提议动作。请先在
+          <a href="#/cases/${encodePath(caseData.case_id)}">调查视图</a>完成判断验证。
         </p>
       `}
       <form id="propose-form">
         <fieldset class="form-grid"${supported.length ? "" : " disabled"}>
           <div class="field wide">
-            <label for="propose-claim">依据 claim（仅 supported）</label>
-            <select id="propose-claim" name="claim_id" required>${claimOptions}</select>
+            <label for="propose-claim">依据判断（仅已支持）</label>
+            <select id="propose-claim" data-custom name="claim_id" required>${claimOptions}</select>
           </div>
           <div class="field">
             <label for="propose-action-type">动作类型</label>
             <input id="propose-action-type" name="action_type" list="action-type-options" value="isolate_host" required maxlength="128" spellcheck="false" autocomplete="off">
             <datalist id="action-type-options">${ACTION_TYPES.map((value) => `<option value="${value}"></option>`).join("")}</datalist>
+            <span class="small muted" id="propose-action-type-label">当前：${esc(ACTION_TYPE_LABELS.isolate_host || "隔离主机")}</span>
           </div>
           <div class="field">
             <label for="propose-risk">风险级别</label>
-            <select id="propose-risk" name="risk_tier" data-auto="1">${RISK_OPTIONS.map((value) => `<option value="${value}"${value === initial.risk ? " selected" : ""}>${value}</option>`).join("")}</select>
-            <span class="field-hint" id="risk-hint">预设 ${initial.risk} / ${initial.target}；手动选择的更高风险会保留。</span>
+            <select id="propose-risk" data-custom name="risk_tier" data-auto="1">${RISK_OPTIONS.map((value) => `<option value="${value}"${value === initial.risk ? " selected" : ""}>${RISK_LABELS[value] || value}</option>`).join("")}</select>
+            <span class="field-hint" id="risk-hint">预设 ${RISK_LABELS[initial.risk] || initial.risk} / ${TARGET_TYPE_LABELS[initial.target] || initial.target}；手动选择的更高风险会保留。</span>
           </div>
           <div class="field">
             <label for="propose-target-type">目标类型</label>
-            <select id="propose-target-type" name="target_type">${TARGET_TYPES.map((value) => `<option value="${value}"${value === initial.target ? " selected" : ""}>${value}</option>`).join("")}</select>
+            <select id="propose-target-type" data-custom name="target_type">${TARGET_TYPES.map((value) => `<option value="${value}"${value === initial.target ? " selected" : ""}>${TARGET_TYPE_LABELS[value] || value}</option>`).join("")}</select>
           </div>
           <div class="field">
             <label for="propose-target-value">目标值</label>
-            <input id="propose-target-value" name="target_value" list="target-value-options" required maxlength="512" placeholder="host / user / ip">
+            <input id="propose-target-value" name="target_value" list="target-value-options" required maxlength="512" placeholder="主机 / 用户 / IP">
             <datalist id="target-value-options">${targetValues.join("")}</datalist>
           </div>
           <div class="field wide">
-            <label for="propose-params">参数 JSON</label>
-            <textarea id="propose-params" name="params" spellcheck="false">{}</textarea>
+            <label for="propose-params">参数 JSON（随动作类型预置，可编辑）</label>
+            <textarea id="propose-params" name="params" spellcheck="false">${esc(JSON.stringify(initial.params || {}, null, 2))}</textarea>
           </div>
           <div class="field wide">
-            <label for="propose-rollback">回滚计划 JSON（策略必需）</label>
-            <textarea id="propose-rollback" name="rollback_plan" required spellcheck="false">{"action": "restore_previous_state"}</textarea>
+            <label for="propose-rollback">回滚计划 JSON（策略必需，可编辑）</label>
+            <textarea id="propose-rollback" name="rollback_plan" required spellcheck="false">${esc(JSON.stringify(initial.rollback || { action: "restore_previous_state" }, null, 2))}</textarea>
           </div>
           <div class="form-actions wide">
             <button type="submit" class="primary">提议动作</button>
@@ -1231,12 +1568,11 @@ function closePanel(caseData) {
     <section class="surface">
       <div class="surface-head">
         <h2>关闭案件</h2>
-        <span class="meta">version ${esc(caseData.state_version)}</span>
       </div>
       <form class="form-grid" id="close-case-form">
         <div class="field">
           <label for="close-resolution">结论</label>
-          <select id="close-resolution" name="resolution" required>
+          <select id="close-resolution" data-custom name="resolution" required>
             ${RESOLUTION_OPTIONS.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}
           </select>
         </div>
@@ -1259,9 +1595,8 @@ function closedPanel(caseData) {
         <h2>案件已关闭</h2>
         ${statusBadge(caseData.status)}
       </div>
-      <p class="small">结论：<span class="mono">${esc(caseData.resolution || "—")}</span></p>
+      <p class="small">结论：<span class="mono">${esc(RESOLUTION_LABELS[caseData.resolution] || caseData.resolution || "—")}</span></p>
       <p class="small">关闭时间：${formatDate(caseData.closed_at)}</p>
-      <p class="small muted">状态版本：${esc(caseData.state_version)}</p>
     </section>
   `;
 }
@@ -1277,7 +1612,6 @@ function renderGraph(graph) {
     entity: { x: 915, width: 150 },
   };
   const order = ["case", "action", "claim", "evidence", "entity"];
-  const typeLabels = { case: "案件", action: "动作", claim: "判断", evidence: "证据", entity: "实体" };
   const grouped = new Map(order.map((type) => [type, []]));
   for (const node of nodes) {
     const type = grouped.has(node.type) ? node.type : "entity";
@@ -1321,7 +1655,7 @@ function renderGraph(graph) {
       const control = Math.max(45, Math.abs(tx - sx) * 0.42);
       const d = `M ${sx} ${sy} C ${sx + direction * control} ${sy}, ${tx - direction * control} ${ty}, ${tx} ${ty}`;
       const edgeType = String(edge.type || "related").replace(/[^a-zA-Z0-9_-]/g, "") || "related";
-      return `<path class="graph-edge ${edgeType}" d="${d}" marker-end="url(#graph-arrow)"><title>${esc(edge.type)}</title></path>`;
+      return `<path class="graph-edge ${edgeType}" d="${d}" marker-end="url(#graph-arrow)"><title>${esc(EDGE_TYPE_LABELS[edge.type] || edge.type || "关联")}</title></path>`;
     })
     .join("");
 
@@ -1333,11 +1667,11 @@ function renderGraph(graph) {
       const label = String(node.label || node.id);
       const shown = label.length > 24 ? `${label.slice(0, 23)}…` : label;
       return `
-        <g class="graph-node type-${type}" data-node-id="${esc(node.id)}" tabindex="0" role="button" aria-label="${esc(type)}: ${esc(label)}">
-          <title>${esc(type)}: ${esc(label)}</title>
+        <g class="graph-node type-${type}" data-node-id="${esc(node.id)}" tabindex="0" role="button" aria-label="${esc(GRAPH_TYPE_LABELS[type] || type)}: ${esc(label)}">
+          <title>${esc(GRAPH_TYPE_LABELS[type] || type)}: ${esc(label)}</title>
           <rect x="${position.x}" y="${position.y}" width="${position.width}" height="${position.height}" rx="3"></rect>
           <text x="${position.x + 9}" y="${position.y + 16}">
-            <tspan class="graph-type">${esc(typeLabels[type] || type)}</tspan>
+            <tspan class="graph-type">${esc(GRAPH_TYPE_LABELS[type] || type)}</tspan>
             <tspan x="${position.x + 9}" y="${position.y + 31}">${esc(shown)}</tspan>
           </text>
         </g>
@@ -1371,6 +1705,64 @@ function wireWorkspace(caseData, report, graph, token, mode) {
   const refresh = $("[data-refresh-workspace]");
   if (refresh) refresh.addEventListener("click", () => renderWorkspaceView(caseData.case_id, mode));
 
+  const triageButton = $("[data-triage-case]");
+  if (triageButton) {
+    triageButton.addEventListener("click", async () => {
+      const done = setBusy(triageButton, "分诊中…");
+      try {
+        await api(`/v1/cases/${encodePath(caseData.case_id)}/triage`, {
+          method: "POST",
+          body: { priority: null },
+        });
+        toast("案件已分诊");
+        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+
+  const investigateButton = $("[data-start-investigation]");
+  if (investigateButton) {
+    investigateButton.addEventListener("click", async () => {
+      const done = setBusy(investigateButton, "启动调查…");
+      try {
+        await api(`/v1/cases/${encodePath(caseData.case_id)}/investigations`, {
+          method: "POST",
+          body: { max_steps: 12 },
+        });
+        toast("调查已启动");
+        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+
+  const investigateNowButton = $("[data-investigate-now]");
+  if (investigateNowButton) {
+    investigateNowButton.addEventListener("click", async () => {
+      const done = setBusy(investigateNowButton, "调查中…");
+      try {
+        const result = await api(`/v1/cases/${encodePath(caseData.case_id)}/investigate`, {
+          method: "POST",
+        });
+        const summary = result && result.investigation ? result.investigation : null;
+        const steps = summary && summary.steps != null ? summary.steps : "?";
+        toast(`调查完成：${steps} 步`);
+        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+
   for (const button of $all("[data-verify-claim]")) {
     button.addEventListener("click", async () => {
       const claimId = button.dataset.verifyClaim;
@@ -1380,7 +1772,7 @@ function wireWorkspace(caseData, report, graph, token, mode) {
           `/v1/cases/${encodePath(caseData.case_id)}/claims/${encodePath(claimId)}/verify`,
           { method: "POST" },
         );
-        toast(`claim 已更新：${statusLabel(claim.status)}`);
+        toast(`判断已更新：${statusLabel(claim.status)}`);
         if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
       } catch (error) {
         showError(error);
@@ -1418,7 +1810,7 @@ function wireWorkspace(caseData, report, graph, token, mode) {
           method: "POST",
           body: { dry_run: true },
         });
-        toast(`dry run 通过：${result.action_type} ${result.risk_tier}`);
+        toast(`试运行通过：${ACTION_TYPE_LABELS[result.action_type] || result.action_type || "动作"} ${RISK_LABELS[String(result.risk_tier || "")] || result.risk_tier || ""}`);
       } catch (error) {
         showError(error);
       } finally {
@@ -1456,24 +1848,41 @@ function wireWorkspace(caseData, report, graph, token, mode) {
   }
 
   const actionTypeInput = $("#propose-action-type");
+  const actionTypeLabel = $("#propose-action-type-label");
   const riskSelect = $("#propose-risk");
   const targetTypeSelect = $("#propose-target-type");
   const riskHint = $("#risk-hint");
+  const paramsField = $("#propose-params");
+  const rollbackField = $("#propose-rollback");
+  let presetTouched = false;
+  const markPresetTouched = () => { presetTouched = true; };
+  if (paramsField) paramsField.addEventListener("input", markPresetTouched);
+  if (rollbackField) rollbackField.addEventListener("input", markPresetTouched);
   if (actionTypeInput && riskSelect && targetTypeSelect) {
     const applyPreset = () => {
-      const preset = ACTION_PRESETS[actionTypeInput.value.trim()];
+      const value = actionTypeInput.value.trim();
+      if (actionTypeLabel) actionTypeLabel.textContent = `当前：${ACTION_TYPE_LABELS[value] || value || "未选择"}`;
+      const preset = ACTION_PRESETS[value];
       if (!preset) {
         if (riskHint) riskHint.textContent = "自定义动作类型，未匹配预设。";
         return;
       }
       targetTypeSelect.value = preset.target;
+      targetTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      if (paramsField && !presetTouched) {
+        paramsField.value = JSON.stringify(preset.params || {}, null, 2);
+      }
+      if (rollbackField && !presetTouched) {
+        rollbackField.value = JSON.stringify(preset.rollback || { action: "restore_previous_state" }, null, 2);
+      }
       const auto = riskSelect.dataset.auto === "1";
       if (auto || riskRank(riskSelect.value) < riskRank(preset.risk)) {
         riskSelect.value = preset.risk;
+        riskSelect.dispatchEvent(new Event("change", { bubbles: true }));
         riskSelect.dataset.auto = "1";
-        if (riskHint) riskHint.textContent = `预设 ${preset.risk} / ${preset.target}；手动选择的更高风险会保留。`;
+        if (riskHint) riskHint.textContent = `预设 ${RISK_LABELS[preset.risk] || preset.risk} / ${preset.target}；手动选择的更高风险会保留。`;
       } else if (riskHint) {
-        riskHint.textContent = `已保留更高风险级别 ${riskSelect.value}，未自动下调。`;
+        riskHint.textContent = `已保留更高风险级别 ${RISK_LABELS[riskSelect.value] || riskSelect.value}，未自动下调。`;
       }
     };
     actionTypeInput.addEventListener("input", applyPreset);
@@ -1517,7 +1926,7 @@ function wireWorkspace(caseData, report, graph, token, mode) {
           params: parseObject(data.get("params"), "params"),
           rollback_plan: parseObject(data.get("rollback_plan"), "rollback_plan", true),
         };
-        if (!body.claim_id) throw new Error("请选择依据 claim");
+        if (!body.claim_id) throw new Error("请选择依据判断");
         if (!body.target.value) throw new Error("目标值不能为空");
         const result = await api(`/v1/cases/${encodePath(caseData.case_id)}/actions`, {
           method: "POST",
@@ -1570,9 +1979,20 @@ function wireWorkspace(caseData, report, graph, token, mode) {
     });
   }
 
-  wireCaseOps(caseData, token, mode);
+  mountEntityDialog();
+  if (!entityDialogDelegated) {
+    entityDialogDelegated = true;
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-entity-group]");
+      if (!button) return;
+      event.preventDefault();
+      openEntityDetail(Number(button.dataset.entityGroup), button);
+    });
+  }
+
   wireGraph(graph);
   wireAttackPath();
+  enhanceSelects(app);
 }
 
 function wireAttackPath() {
@@ -1610,68 +2030,6 @@ function wireAttackPath() {
   });
 }
 
-function wireCaseOps(caseData, token, mode) {
-  loadCaseComments(caseData.case_id);
-
-  const form = $("#case-ops-form");
-  if (form) {
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const data = new FormData(form);
-      const tags = String(data.get("tags") || "")
-        .split(",")
-        .map((tag) => tag.trim())
-        .filter(Boolean);
-      const slaValue = String(data.get("sla_due_at") || "").trim();
-      const body = {
-        assignee: String(data.get("assignee") || "").trim() || null,
-        sla_due_at: slaValue ? new Date(slaValue).toISOString() : null,
-        tags,
-      };
-      const button = form.querySelector("button[type=submit]");
-      const done = setBusy(button, "保存中…");
-      try {
-        await api(`/v1/cases/${encodePath(caseData.case_id)}`, {
-          method: "PATCH",
-          body,
-        });
-        toast("案件运营信息已保存");
-        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
-      } catch (error) {
-        showError(error);
-      } finally {
-        done();
-      }
-    });
-  }
-
-  const commentForm = $("#comment-form");
-  if (commentForm) {
-    commentForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const body = String(new FormData(commentForm).get("body") || "").trim();
-      if (!body) {
-        showError(new Error("评论不能为空"));
-        return;
-      }
-      const button = commentForm.querySelector("button[type=submit]");
-      const done = setBusy(button, "添加中…");
-      try {
-        await api(`/v1/cases/${encodePath(caseData.case_id)}/comments`, {
-          method: "POST",
-          body: { body },
-        });
-        toast("评论已添加");
-        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
-      } catch (error) {
-        showError(error);
-      } finally {
-        done();
-      }
-    });
-  }
-}
-
 function wireGraph(graph) {
   const svg = $(".graph-wrap svg");
   const detail = $("#graph-detail");
@@ -1684,8 +2042,8 @@ function wireGraph(graph) {
       group.classList.toggle("selected", group.dataset.nodeId === nodeId);
     }
     detail.innerHTML = `
-      <strong>${esc(node.label || node.id)}</strong>
-      <div>${esc(node.type)} · ${esc(node.id)}</div>
+      <strong>${esc(node.label || "未命名节点")}</strong>
+      <div>${esc(GRAPH_TYPE_LABELS[node.type] || node.type || "实体")}</div>
       <pre>${esc(JSON.stringify(node.properties || {}, null, 2))}</pre>
     `;
   };
@@ -1708,6 +2066,630 @@ function wireGraph(graph) {
 /* ------------------------------------------------------------------ */
 /* Approval console                                                    */
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Playbook library (rule orchestration)                               */
+/* ------------------------------------------------------------------ */
+
+const PLAYBOOK_ACTION_LABELS = {
+  none: "不处置",
+  monitor: "持续监控",
+  block_ip: "封禁 IP",
+  isolate_host: "隔离主机",
+  quarantine_file: "隔离文件",
+};
+
+const PLAYBOOK_SOURCE_LABELS = {
+  waf: "WAF",
+  ndr: "NDR",
+  identity: "身份认证",
+  edr: "EDR",
+  endpoint: "终端",
+};
+
+function playbookActionLabel(action) {
+  const key = String(action || "");
+  return PLAYBOOK_ACTION_LABELS[key] || key || "—";
+}
+
+function playbookSourceLabel(source) {
+  const key = String(source || "");
+  return PLAYBOOK_SOURCE_LABELS[key] || key;
+}
+
+let currentPlaybook = null;
+let playbookListCache = [];
+let playbookDialogTrigger = null;
+let playbookLibraryDelegated = false;
+
+let entityGroupsCache = [];
+let entityDialogTrigger = null;
+let entityDialogDelegated = false;
+
+function mountEntityDialog() {
+  const existing = document.getElementById("entity-detail-dialog");
+  if (existing) existing.remove();
+  const dialog = document.createElement("dialog");
+  dialog.id = "entity-detail-dialog";
+  dialog.className = "pb-dialog entity-dialog";
+  dialog.setAttribute("aria-labelledby", "entity-dialog-title");
+  dialog.innerHTML = `
+    <div class="pb-dialog-head">
+      <h2 id="entity-dialog-title"></h2>
+    </div>
+    <div class="pb-dialog-body">
+      <input type="search" class="entity-search" placeholder="筛选实体" aria-label="筛选实体">
+      <div class="entity-dialog-list"></div>
+    </div>
+    <div class="pb-dialog-foot">
+      <button type="button" data-entity-dialog-close>关闭</button>
+    </div>
+  `;
+  document.body.appendChild(dialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog || event.target.closest("[data-entity-dialog-close]")) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    if (entityDialogTrigger && document.contains(entityDialogTrigger)) {
+      entityDialogTrigger.focus();
+    }
+    entityDialogTrigger = null;
+  });
+  const search = dialog.querySelector(".entity-search");
+  if (search) {
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLowerCase();
+      const chips = dialog.querySelectorAll(".entity-dialog-list .entity-chip");
+      chips.forEach((chip) => {
+        chip.hidden = query ? !chip.textContent.toLowerCase().includes(query) : false;
+      });
+    });
+  }
+}
+
+function openEntityDetail(index, trigger) {
+  const dialog = document.getElementById("entity-detail-dialog");
+  if (!dialog) return;
+  const group = entityGroupsCache[Number(index)];
+  if (!group) return;
+  const { label, items, kind } = group;
+  const title = dialog.querySelector("#entity-dialog-title");
+  const list = dialog.querySelector(".entity-dialog-list");
+  const search = dialog.querySelector(".entity-search");
+  if (title) title.textContent = `${label} · 全部 ${items.length} 项`;
+  if (list) {
+    list.innerHTML = items.map((v) => `<span class="entity-chip" data-kind="${esc(kind)}" title="${esc(v)}">${esc(v)}</span>`).join("");
+  }
+  if (search) search.value = "";
+  entityDialogTrigger = trigger || null;
+  dialog.showModal();
+}
+
+async function renderPlaybooksView() {
+  const token = ++viewToken;
+  app.innerHTML = `<p class="loading">正在加载规则编排库...</p>`;
+  try {
+    const data = await api("/v1/playbooks");
+    if (token !== viewToken) return;
+    app.innerHTML = playbooksHtml(data);
+    playbookListCache = Array.isArray(data.playbooks) ? data.playbooks : [];
+    mountPlaybookDialog();
+    wirePlaybookLibrary();
+  } catch (error) {
+    if (token !== viewToken) return;
+    app.innerHTML = emptyState("规则编排库加载失败。");
+    showError(error);
+  }
+}
+
+function mountPlaybookDialog() {
+  const existing = document.getElementById("playbook-detail-dialog");
+  if (existing) existing.remove();
+  const dialog = document.createElement("dialog");
+  dialog.id = "playbook-detail-dialog";
+  dialog.className = "pb-dialog";
+  dialog.setAttribute("aria-labelledby", "pb-dialog-title");
+  dialog.innerHTML = `
+    <div class="pb-dialog-head">
+      <h2 id="pb-dialog-title"></h2>
+    </div>
+    <div class="pb-dialog-body"></div>
+    <div class="pb-dialog-foot">
+      <button type="button" data-pb-dialog-close>关闭</button>
+    </div>
+  `;
+  document.body.appendChild(dialog);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog || event.target.closest("[data-pb-dialog-close]")) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    if (playbookDialogTrigger && document.contains(playbookDialogTrigger)) {
+      playbookDialogTrigger.focus();
+    }
+    playbookDialogTrigger = null;
+    currentPlaybook = null;
+  });
+}
+
+function openPlaybookDetail(id, trigger) {
+  const dialog = document.getElementById("playbook-detail-dialog");
+  if (!dialog) return;
+  const pb = playbookListCache.find((item) => String(item.id) === String(id));
+  if (!pb) return;
+  currentPlaybook = pb;
+  const title = dialog.querySelector("#pb-dialog-title");
+  const body = dialog.querySelector(".pb-dialog-body");
+  if (title) title.textContent = pb.name || "未命名技能包";
+  if (body) body.innerHTML = playbookDetailHtml(pb);
+  playbookDialogTrigger = trigger || null;
+  dialog.showModal();
+}
+
+function playbooksHtml(data) {
+  const items = Array.isArray(data.playbooks) ? data.playbooks : [];
+  const errors = Array.isArray(data.errors) ? data.errors : [];
+  const sourceTypes = new Set();
+  let ruleCount = 0;
+  for (const item of items) {
+    const match = item.match || {};
+    for (const source of match.source_types || []) sourceTypes.add(String(source));
+    ruleCount += (match.rule_ids || []).length;
+  }
+  const sourceHint = Array.from(sourceTypes).map(playbookSourceLabel).join(" · ") || "未声明";
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div>
+          <h1>规则编排库</h1>
+          <p>技能包把「匹配规则 → 领域上下文 → 处置策略」打包为独立 JSON。调查时按告警匹配技能包，把领域上下文注入模型 system prompt，并用响应策略对模型建议评级。</p>
+        </div>
+      </div>
+      <div class="stat-row">
+        ${statCardHtml("技能包", items.length, `${esc(data.directory || "playbooks")}/ 目录`)}
+        ${statCardHtml("规则 ID", ruleCount, "规则 ID 精确命中优先")}
+        ${statCardHtml("数据源", sourceTypes.size, sourceHint)}
+        ${statCardHtml("校验失败", errors.length, errors.length ? "坏包已跳过" : "全部通过", errors.length ? "danger" : "success")}
+      </div>
+      <section class="surface">
+        <div class="surface-head">
+          <h2>技能包</h2>
+          <span class="meta">${items.length} 个 · 新增 JSON 自动排版</span>
+        </div>
+        ${items.length ? `<div class="pb-grid">${items.map(playbookCardHtml).join("")}</div>` : emptyState("playbooks/ 目录下还没有可用的技能包。")}
+      </section>
+      ${playbookErrorsHtml(errors)}
+      <section class="surface">
+        <div class="surface-head">
+          <h2>试匹配</h2>
+          <span class="meta">只读演练 · 不写案件</span>
+        </div>
+        <p class="small muted">输入一条告警的规则 ID、标题或描述，查看会命中哪些技能包，以及聚合出的处置动作与风险等级。</p>
+        <form id="playbook-match-form" class="pb-match-form">
+          <div class="pb-match-grid">
+            <label class="field">
+              <span>规则 ID</span>
+              <input type="text" name="rule_id" placeholder="如 942100（OWASP CRS · SQL 注入）" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>来源类型</span>
+              <input type="text" name="source_type" placeholder="如 waf / ndr / identity / edr" spellcheck="false" autocomplete="off">
+            </label>
+          </div>
+          <label class="field">
+            <span>告警标题</span>
+            <input type="text" name="title" placeholder="如 检测到 SQL 注入探测" spellcheck="false" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>告警描述</span>
+            <input type="text" name="description" placeholder="如 GET /index.php?id=1' UNION SELECT ..." spellcheck="false" autocomplete="off">
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="primary">试匹配</button>
+            <button type="reset">清空</button>
+          </div>
+        </form>
+        <div id="playbook-match-result" class="pb-match-result" hidden></div>
+      </section>
+      <section class="surface">
+        <div class="surface-head">
+          <h2>编排说明</h2>
+        </div>
+        <ul class="llm-notes">
+          <li>匹配顺序：先按 <code>rule_ids</code> 精确命中，再用 <code>patterns</code> 正则匹配告警标题与描述；同一技能包的多条告警聚合成一个命中项。</li>
+          <li><code>investigation.llm_context</code> 会拼进分析员的 system prompt，只影响模型的领域判断，不改变确定性验证流程。</li>
+          <li><code>response.recommended_action</code> 与 <code>risk_tier</code> 组成处置策略；模型建议落在策略动作内记为符合策略，否则不符合策略，并写入审计事件。</li>
+          <li>新增技能包：在仓库 <code>playbooks/</code> 放一个 JSON 并重启服务；格式错误的包会被跳过，并在上方「未通过校验」中列出。</li>
+        </ul>
+      </section>
+    </section>
+  `;
+}
+
+function playbookCardHtml(pb) {
+  const match = pb.match || {};
+  const response = pb.response || {};
+  const ruleIds = Array.isArray(match.rule_ids) ? match.rule_ids : [];
+  const patterns = Array.isArray(match.patterns) ? match.patterns : [];
+  const sourceTypes = Array.isArray(match.source_types) ? match.source_types : [];
+  const tier = String(response.risk_tier || "");
+  const name = pb.name || "未命名技能包";
+  return `
+    <article class="pb-card" data-pb-card="${esc(pb.id)}" tabindex="0" aria-label="查看技能包详情：${esc(name)}">
+      <div class="pb-card-head">
+        <h3>${esc(name)}</h3>
+        <span class="badge" data-status="${esc(tier)}">${esc(RISK_LABELS[tier] || tier || "—")}</span>
+        <button type="button" class="pb-detail-btn" data-pb-detail="${esc(pb.id)}">查看详情</button>
+      </div>
+      <div class="pb-card-summary">
+        <span><em>建议动作</em>${esc(playbookActionLabel(response.recommended_action))}</span>
+        <span><em>目标实体</em><span class="mono">${esc(TARGET_TYPE_LABELS[response.target_entity_type] || response.target_entity_type || "—")}</span></span>
+        <span><em>适用数据源</em>${
+          sourceTypes.length
+            ? sourceTypes.map((source) => `<span class="pb-tag">${esc(playbookSourceLabel(source))}</span>`).join("")
+            : "—"
+        }</span>
+      </div>
+      <div class="pb-card-meta">规则 ${ruleIds.length} 条 · 正则兜底 ${patterns.length} 条</div>
+    </article>
+  `;
+}
+
+function playbookDetailHtml(pb) {
+  const match = pb.match || {};
+  const investigation = pb.investigation || {};
+  const response = pb.response || {};
+  const ruleIds = Array.isArray(match.rule_ids) ? match.rule_ids : [];
+  const patterns = Array.isArray(match.patterns) ? match.patterns : [];
+  const focus = Array.isArray(investigation.focus_entities) ? investigation.focus_entities : [];
+  return `
+    <div class="pb-block">
+      <h4>匹配规则 <span class="pb-note">规则 ID 精确优先 · 正则兜底</span></h4>
+      <div class="pb-chips">
+        ${
+          ruleIds.length
+            ? ruleIds
+                .map(
+                  (ruleId) =>
+                    `<button type="button" class="pb-chip pb-chip-rule" data-pb-rule="${esc(ruleId)}" title="${esc(ruleLabel(ruleId))}">${esc(ruleLabel(ruleId))}</button>`,
+                )
+                .join("")
+            : `<span class="small muted">未声明规则 ID</span>`
+        }
+      </div>
+      ${
+        patterns.length
+          ? `<details class="pb-patterns"><summary>正则兜底 ${patterns.length} 条（维护用）</summary>${patterns.map((pattern) => `<code>${esc(pattern)}</code>`).join("")}</details>`
+          : ""
+      }
+    </div>
+    <details class="pb-context">
+      <summary>领域上下文（注入 system prompt）</summary>
+      <p>${esc(investigation.llm_context || "该技能包未提供领域上下文。")}</p>
+      ${
+        focus.length
+          ? `<div class="pb-focus"><span class="small muted">关注实体</span><div class="pb-chips">${focus.map((entity) => `<span class="pb-chip">${esc(entity)}</span>`).join("")}</div></div>`
+          : ""
+      }
+    </details>
+    ${response.escalation_hint ? `<p class="pb-hint"><strong>升级提示</strong>${esc(response.escalation_hint)}</p>` : ""}
+  `;
+}
+
+function playbookErrorsHtml(errors) {
+  if (!errors.length) return "";
+  return `
+    <section class="surface">
+      <div class="surface-head">
+        <h2>未通过校验的文件</h2>
+        <span class="meta">${errors.length} 个 · 已跳过</span>
+      </div>
+      <ul class="pb-errors">
+        ${errors.map((item) => `<li><span class="mono">${esc(item.file || "?")}</span><span class="small">${esc(item.error || "")}</span></li>`).join("")}
+      </ul>
+    </section>
+  `;
+}
+
+function playbookMatchHtml(result) {
+  const matched = result && Array.isArray(result.matched) ? result.matched : [];
+  const policy = result ? result.policy : null;
+  if (!matched.length) {
+    return `<p class="small muted">未命中任何技能包。检查规则 ID 是否属于某个技能包，或标题/描述是否匹配其正则特征。</p>`;
+  }
+  const actions = policy && Array.isArray(policy.actions) ? policy.actions : [];
+  const riskTiers = policy && Array.isArray(policy.risk_tiers) ? policy.risk_tiers : [];
+  const hints = policy && Array.isArray(policy.escalation_hints) ? policy.escalation_hints : [];
+  return `
+    <div class="pb-match-summary">
+      <strong>命中 ${matched.length} 个技能包</strong>
+      <span class="small">聚合动作：${actions.length ? actions.map((action) => esc(playbookActionLabel(action))).join(" / ") : "—"}</span>
+      <span class="small">风险等级：${riskTiers.length ? riskTiers.map((tier) => `<span class="badge" data-status="${esc(tier)}">${esc(RISK_LABELS[tier] || tier)}</span>`).join(" ") : "—"}</span>
+    </div>
+    <div class="pb-match-list">
+      ${matched
+        .map((entry) => {
+          const hits = Array.isArray(entry.matched_by) ? entry.matched_by : [];
+          return `
+            <div class="pb-match-item">
+              <div class="pb-match-name">
+                <strong>${esc(entry.name || "未命名技能包")}</strong>
+              </div>
+              <div class="pb-chips">
+                ${hits
+                  .map((hit) =>
+                    hit.rule_id
+                      ? `<span class="pb-chip">${esc(ruleLabel(hit.rule_id))}</span>`
+                      : `<span class="pb-chip">${esc(hit.pattern || "正则")}</span>`,
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+    ${hints.length ? `<ul class="pb-hints">${hints.map((hint) => `<li>${esc(hint)}</li>`).join("")}</ul>` : ""}
+    <p class="small muted">评级规则：模型建议动作落在聚合动作集合内记为符合策略，否则不符合策略。</p>
+  `;
+}
+
+function wirePlaybookLibrary() {
+  const form = document.getElementById("playbook-match-form");
+  const box = document.getElementById("playbook-match-result");
+  if (form) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const params = new URLSearchParams();
+      for (const key of ["rule_id", "source_type", "title", "description"]) {
+        const value = String(data.get(key) || "").trim();
+        if (value) params.set(key, value);
+      }
+      if (!Array.from(params.keys()).length) {
+        if (box) {
+          box.hidden = false;
+          box.innerHTML = `<p class="small muted">请至少填写规则 ID、告警标题或描述。</p>`;
+        }
+        return;
+      }
+      const button = form.querySelector("button[type=submit]");
+      const done = setBusy(button, "匹配中…");
+      try {
+        const result = await api(`/v1/playbooks/match?${params.toString()}`);
+        if (box) {
+          box.hidden = false;
+          box.innerHTML = playbookMatchHtml(result);
+        }
+      } catch (error) {
+        if (box) {
+          box.hidden = false;
+          box.innerHTML = `<p class="form-error">${esc(String(error.message || error))}</p>`;
+        }
+      } finally {
+        done();
+      }
+    });
+    form.addEventListener("reset", () => {
+      if (box) {
+        box.hidden = true;
+        box.innerHTML = "";
+      }
+    });
+  }
+  if (!playbookLibraryDelegated) {
+    playbookLibraryDelegated = true;
+    document.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-pb-rule]");
+      if (chip) {
+        const matchForm = document.getElementById("playbook-match-form");
+        const input = matchForm ? matchForm.querySelector('input[name="rule_id"]') : null;
+        if (!input) return;
+        input.value = chip.dataset.pbRule || "";
+        const dialog = document.getElementById("playbook-detail-dialog");
+        if (dialog && dialog.open) {
+          playbookDialogTrigger = null;
+          dialog.close();
+        }
+        input.focus();
+        matchForm.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      const detailButton = event.target.closest("[data-pb-detail]");
+      const card = event.target.closest("[data-pb-card]");
+      if (!detailButton && !card) return;
+      const trigger = detailButton || card;
+      openPlaybookDetail(trigger.dataset.pbDetail || trigger.dataset.pbCard, trigger);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.target.closest("[data-pb-detail]")) return;
+      const card = event.target.closest("[data-pb-card]");
+      if (!card) return;
+      event.preventDefault();
+      openPlaybookDetail(card.dataset.pbCard, card);
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* LLM model configuration                                             */
+/* ------------------------------------------------------------------ */
+
+let llmConfigCache = null;
+
+async function renderLlmConfigView() {
+  const token = ++viewToken;
+  app.innerHTML = `<p class="loading">正在加载模型配置...</p>`;
+  try {
+    const config = await api("/v1/llm/config");
+    if (token !== viewToken) return;
+    llmConfigCache = config;
+    app.innerHTML = llmConfigHtml(config);
+    wireLlmConfig();
+  } catch (error) {
+    if (token !== viewToken) return;
+    app.innerHTML = emptyState("模型配置加载失败。");
+    showError(error);
+  }
+}
+
+function llmConfigHtml(config) {
+  const keyHint = config.api_key_set
+    ? `已保存 ${esc(config.api_key || "***")}`
+    : "尚未配置";
+  const mode = config.analysis_mode || "auto";
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div>
+          <h1>模型配置</h1>
+          <p>配置 OpenAI 兼容的大模型 API（opencode 免费模型或任意三方服务）。调查流程按分析模式决定是否调用真实模型。</p>
+        </div>
+      </div>
+      <div class="approvals-layout">
+        <div class="approvals-main">
+          <section class="surface">
+            <div class="surface-head">
+              <h2>接入参数</h2>
+              <span class="meta">API Key ${keyHint}</span>
+            </div>
+            <form id="llm-config-form" class="auth-form">
+              <label class="field">
+                <span>Base URL</span>
+                <input type="text" name="base_url" value="${esc(config.base_url)}" placeholder="https://opencode.ai/zen/v1" spellcheck="false">
+              </label>
+              <label class="field">
+                <span>API Key ${config.api_key_set ? "（留空保持不变，填 - 清除）" : ""}</span>
+                <input type="password" name="api_key" autocomplete="new-password" placeholder="${config.api_key_set ? "留空表示不修改" : "sk-..."}">
+              </label>
+              <label class="field">
+                <span>模型名称</span>
+                <input type="text" name="model" value="${esc(config.model)}" placeholder="grok-code-fast-1 / gpt-4o-mini / deepseek-chat" spellcheck="false">
+              </label>
+              <label class="field">
+                <span>User-Agent</span>
+                <input type="text" name="user_agent" value="${esc(config.user_agent || "soc-agent-bare/0.2")}" spellcheck="false">
+              </label>
+              <div class="llm-grid-2">
+                <label class="field">
+                  <span>Temperature (0–2)</span>
+                  <input type="number" name="temperature" min="0" max="2" step="0.1" value="${esc(String(config.temperature ?? 0.2))}">
+                </label>
+                <label class="field">
+                  <span>Max Tokens</span>
+                  <input type="number" name="max_tokens" min="1" max="65536" step="1" value="${esc(String(config.max_tokens ?? 1024))}">
+                </label>
+                <label class="field">
+                  <span>超时（秒，1–300）</span>
+                  <input type="number" name="timeout_seconds" min="1" max="300" step="1" value="${esc(String(config.timeout_seconds ?? 60))}">
+                </label>
+                <label class="field">
+                  <span>分析模式</span>
+                  <select name="analysis_mode">
+                    <option value="auto" ${mode === "auto" ? "selected" : ""}>auto（启用且配置完整时调用）</option>
+                    <option value="llm" ${mode === "llm" ? "selected" : ""}>llm（强制调用）</option>
+                    <option value="simulated" ${mode === "simulated" ? "selected" : ""}>simulated（仅确定性流程）</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field field-inline">
+                <input type="checkbox" name="enabled" ${config.enabled ? "checked" : ""}>
+                <span>启用模型分析</span>
+              </label>
+              <label class="field field-inline">
+                <input type="checkbox" name="json_mode" ${config.json_mode ? "checked" : ""}>
+                <span>请求 JSON 输出模式（response_format）</span>
+              </label>
+              <div class="form-actions">
+                <button type="submit" class="primary">保存配置</button>
+                <button type="button" id="llm-test">测试连接</button>
+              </div>
+            </form>
+            <div id="llm-test-result" class="llm-test-result" hidden></div>
+          </section>
+          <section class="surface">
+            <div class="surface-head">
+              <h2>说明</h2>
+            </div>
+            <ul class="llm-notes">
+              <li>Base URL 填到版本段为止（如 <code>https://opencode.ai/zen/v1</code>），服务端自动拼接 <code>/chat/completions</code>。</li>
+              <li>分析模式为 auto/llm 时，告警自动调查会把告警与平台命中发给模型；模型结论作为假设主张写入案件并计入审计链。</li>
+              <li>模型调用失败不会中断调查：自动降级为确定性流程，并在审计中记录失败原因。</li>
+              <li>API Key 保存在本地数据库，界面只显示尾 4 位掩码；保存时留空表示沿用旧值，填 <code>-</code> 表示清除。</li>
+            </ul>
+          </section>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function wireLlmConfig() {
+  const form = document.getElementById("llm-config-form");
+  if (form) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const payload = {
+        base_url: String(data.get("base_url") || "").trim(),
+        model: String(data.get("model") || "").trim(),
+        user_agent: String(data.get("user_agent") || "").trim(),
+        temperature: Number(data.get("temperature")),
+        max_tokens: Number(data.get("max_tokens")),
+        timeout_seconds: Number(data.get("timeout_seconds")),
+        json_mode: data.get("json_mode") === "on",
+        enabled: data.get("enabled") === "on",
+        analysis_mode: String(data.get("analysis_mode") || "auto"),
+      };
+      const apiKey = String(data.get("api_key") || "");
+      if (apiKey) payload.api_key = apiKey;
+      const button = form.querySelector("button[type=submit]");
+      const done = setBusy(button, "保存中…");
+      try {
+        const saved = await api("/v1/llm/config", { method: "POST", body: payload });
+        llmConfigCache = saved;
+        showLlmTestResult(
+          `已保存。API Key：${saved.api_key_set ? esc(saved.api_key || "***") : "未配置"}`,
+          true,
+        );
+      } catch (error) {
+        showLlmTestResult(`保存失败：${esc(String(error.message || error))}`, false);
+      } finally {
+        done();
+      }
+    });
+  }
+  const testButton = document.getElementById("llm-test");
+  if (testButton) {
+    testButton.addEventListener("click", async () => {
+      const done = setBusy(testButton, "测试中…");
+      try {
+        const result = await api("/v1/llm/test", { method: "POST", body: {} });
+        if (result.ok) {
+          showLlmTestResult(
+            `连接成功：模型 ${esc(result.model)} · ${result.latency_ms} ms · 输入 ${result.input_tokens} / 输出 ${result.output_tokens} tokens`,
+            true,
+          );
+        } else {
+          showLlmTestResult(`连接失败：${esc(String(result.error || "未知错误"))}`, false);
+        }
+      } catch (error) {
+        showLlmTestResult(`测试失败：${esc(String(error.message || error))}`, false);
+      } finally {
+        done();
+      }
+    });
+  }
+}
+
+function showLlmTestResult(message, ok) {
+  const box = document.getElementById("llm-test-result");
+  if (!box) return;
+  box.hidden = false;
+  box.textContent = message;
+  box.classList.toggle("ok", ok === true);
+  box.classList.toggle("bad", ok === false);
+}
 
 async function renderApprovalsView() {
   const token = ++viewToken;
@@ -1744,13 +2726,13 @@ function approvalsHtml(caseCount, pending, ready) {
       <div class="page-head">
         <div>
           <h1>审批台</h1>
-          <p>L2 动作必须由不同于申请人的操作人审批，并与当前证据快照绑定。</p>
+          <p>中风险动作必须由不同于申请人的操作人审批，并与当前证据快照绑定。</p>
         </div>
         <button type="button" id="refresh-approvals">刷新</button>
       </div>
       <div class="identity-row">
-        <span class="actor-chip">当前身份 <strong>${esc(getActor())}</strong></span>
-        <span class="small muted">只能审批申请人以外的动作；相同 actor 的批准会被服务端拒绝。</span>
+        <span class="actor-chip">当前身份 <strong title="${esc(getActor())}">${esc(actorLabel(getActor()))}</strong></span>
+        <span class="small muted">只能审批申请人以外的动作；相同操作人的批准会被服务端拒绝。</span>
       </div>
       <div class="overview">
         <div class="overview-item"><span>覆盖案件</span><strong>${caseCount}</strong></div>
@@ -1778,9 +2760,9 @@ function approvalsHtml(caseCount, pending, ready) {
           <div class="rules-note">
             <h2>审批规则</h2>
             <p>操作人必须与申请人不同。</p>
-            <p>批准的 evidence_snapshot_hash 必须等于案件当前快照。</p>
-            <p>L2 审批在 30 分钟后过期；L3 与受保护目标由策略直接阻断。</p>
-            <p>审批台不修改证据，只追加 approval 与审计事件。</p>
+            <p>批准时绑定的证据快照必须与案件当前快照一致。</p>
+            <p>中风险审批在 30 分钟后过期；高风险与受保护目标由策略直接阻断。</p>
+            <p>审批台不修改证据，只追加审批记录与审计事件。</p>
           </div>
         </aside>
       </div>
@@ -1790,21 +2772,19 @@ function approvalsHtml(caseCount, pending, ready) {
 
 function approvalCard({ caseData, action }) {
   const sameActor = getActor() === action.requested_by;
-  const snapshot = action.evidence_snapshot_hash || "";
   return `
     <article class="approval-card" data-approval-card="${esc(action.action_id)}">
       <div class="card-top">
         <div>
-          <div class="card-title">${esc(action.action_type)}</div>
+          <div class="card-title">${esc(ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作")}</div>
           <a class="small mono" href="#/cases/${encodePath(caseData.case_id)}">${esc(caseData.title)}</a>
         </div>
         <div>${riskBadge(action.risk_tier)} ${statusBadge(action.status)}</div>
       </div>
       <p class="small muted">
-        target <span class="mono">${esc(action.target?.type || "?")}:${esc(action.target?.value || "?")}</span>
+        目标 <span class="mono">${esc(TARGET_TYPE_LABELS[action.target?.type] || action.target?.type || "?")}:${esc(action.target?.value || "?")}</span>
       </p>
-      <p class="small muted">申请人 <span class="mono">${esc(action.requested_by)}</span> · ${formatTime(action.created_at)}</p>
-      <p class="small hash">快照 <span class="mono">${esc(snapshot)}</span></p>
+      <p class="small muted">申请人 <span class="mono" title="${esc(action.requested_by)}">${esc(actorLabel(action.requested_by))}</span> · ${formatTime(action.created_at)}</p>
       ${sameActor ? `<p class="small error-text">当前操作人与申请人相同，服务端会拒绝该审批。请先切换操作人。</p>` : ""}
       <form data-approval-form="${esc(action.action_id)}">
         <div class="field">
@@ -1828,7 +2808,7 @@ function readyTable(rows) {
         <tbody>
           ${rows.map(({ caseData, action }) => `
             <tr>
-              <td>${esc(action.action_type)}<span class="sub mono">${esc(shortId(action.action_id))}</span></td>
+              <td>${esc(ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作")}</td>
               <td>${riskBadge(action.risk_tier)}</td>
               <td><a href="#/cases/${encodePath(caseData.case_id)}">${esc(caseData.title)}</a></td>
               <td class="mono">${esc(action.target?.type || "?")}:${esc(action.target?.value || "?")}</td>
@@ -1915,7 +2895,7 @@ async function decideAction(actionId, decision, reason) {
   const row = approvalActionMap.get(actionId);
   if (!row) throw new Error("审批动作已变化，请刷新后重试");
   const snapshot = row.action.evidence_snapshot_hash;
-  if (!snapshot) throw new Error("动作缺少 evidence snapshot");
+  if (!snapshot) throw new Error("动作缺少证据快照");
   return api(`/v1/actions/${encodePath(actionId)}/approve`, {
     method: "POST",
     body: { decision, reason, evidence_snapshot_hash: snapshot },
@@ -1981,13 +2961,13 @@ function auditHtml(cases, selected, audit, verify, report) {
       <div class="toolbar">
         <div class="field wide">
           <label for="audit-case">案件</label>
-          <select id="audit-case">
+          <select id="audit-case" data-custom>
             ${cases.map((item) => `<option value="${esc(item.case_id)}"${item.case_id === selected.case_id ? " selected" : ""}>${esc(item.title)} · ${esc(statusLabel(item.status))}</option>`).join("")}
           </select>
         </div>
         <button type="button" id="download-json">下载 JSON</button>
         <button type="button" id="download-markdown">下载 Markdown</button>
-        <button type="button" id="copy-head">复制 head hash</button>
+        <button type="button" id="copy-head">复制链头哈希</button>
       </div>
       <div class="overview">
         <div class="overview-item"><span>审计事件</span><strong>${events.length}</strong></div>
@@ -2003,17 +2983,12 @@ function auditHtml(cases, selected, audit, verify, report) {
         </div>
         <div class="meta-row">
           <a href="#/cases/${encodePath(caseData.case_id)}">返回案件</a>
-          <span class="mono">${esc(caseData.case_id)}</span>
-          <span>版本 ${esc(caseData.state_version)}</span>
-          <span>head <span class="mono hash">${esc(verify.head_hash)}</span></span>
-          ${!valid && verify.first_broken_seq ? `<span class="error-text">first broken seq: ${esc(verify.first_broken_seq)}</span>` : ""}
+          <span>校验时间：${formatDate(verify.checked_at)}</span>
         </div>
-        <p class="small muted">checked ${formatDate(verify.checked_at)} · report ${esc(report.version)} · generated ${formatDate(report.generated_at)}</p>
       </section>
       <section class="surface audit-events-surface">
         <div class="surface-head">
           <h2>审计事件</h2>
-          <span class="meta">${events.length} 条 · ${valid ? "链完整" : "存在断点"}</span>
         </div>
         ${events.length ? `<div class="audit-event-controls" role="group" aria-label="审计事件筛选">
           <div class="audit-filter-group">
@@ -2054,8 +3029,8 @@ const AUDIT_EVENT_LABELS = {
   "case.created": "案件创建",
   "alert.ingested": "告警接入",
   "evidence.added": "证据入库",
-  "claim.created": "Claim 创建",
-  "claim.verified": "Claim 验证",
+  "claim.created": "判断创建",
+  "claim.verified": "判断验证",
   "case.evidence_snapshot_updated": "证据快照更新",
   "case.status_changed": "状态变更",
   "case.closed": "案件关闭",
@@ -2085,34 +3060,34 @@ function auditEventCounts(events) {
 function auditEventSummary(event) {
   const p = event.payload && typeof event.payload === "object" ? event.payload : {};
   const type = event.event_type;
-  if (type === "alert.ingested") return `${p.source || "数据源"} · ${statusLabel(p.severity) || p.severity || "未知级别"} · ${p.source_type || "alert"}`;
-  if (type === "evidence.added") return `${p.source_group || "evidence"} 证据 · ${p.evidence_id ? shortId(p.evidence_id) : "已入库"}`;
-  if (type === "case.created") return `Scenario ${p.scenario_id || "—"}`;
-  if (type === "claim.created") return `${p.claim_key || p.claim_id || "Claim"} · ${p.claim_type || "observation"} · ${Number(p.links || 0)} 个证据链接`;
+  if (type === "alert.ingested") return `${p.source || "数据源"} · ${SEVERITY_LABELS[p.severity] || p.severity || "未知级别"} · ${playbookSourceLabel(p.source_type) || "告警"}`;
+  if (type === "evidence.added") return `${playbookSourceLabel(p.source_group) || "证据"} 证据 · 已入库`;
+  if (type === "case.created") return `场景：${scenarioDisplayName(p.scenario_id || "—")}`;
+  if (type === "claim.created") return `判断 · ${CLAIM_TYPE_LABELS[p.claim_type] || "观察"} · ${Number(p.links || 0)} 个证据链接`;
   if (type === "claim.verified") {
     const checks = p.checks && typeof p.checks === "object" ? Object.values(p.checks) : [];
     return `${statusLabel(p.status) || p.status || "已验证"} · ${checks.filter(Boolean).length}/${checks.length || 0} 项检查通过`;
   }
-  if (type === "case.evidence_snapshot_updated") return `${Number(p.evidence_count || 0)} 条证据 · ${shortHash(p.evidence_snapshot_hash, 12)}`;
+  if (type === "case.evidence_snapshot_updated") return `${Number(p.evidence_count || 0)} 条证据`;
   if (type === "case.status_changed") return `${statusLabel(p.from) || p.from || "—"} → ${statusLabel(p.to) || p.to || "—"}${p.reason ? ` · ${p.reason}` : ""}`;
-  if (type === "case.closed") return `${p.resolution || "已关闭"}${p.reason ? ` · ${p.reason}` : ""}`;
+  if (type === "case.closed") return `${RESOLUTION_LABELS[p.resolution] || p.resolution || "已关闭"}${p.reason ? ` · ${p.reason}` : ""}`;
   if (type === "action.proposed") {
     const policyText =
       typeof p.policy === "object" && p.policy
         ? p.policy.reason || (p.policy.allow ? "策略通过" : "策略拒绝")
-        : p.policy || "policy";
-    return `${p.action_type || "动作"} · ${p.risk_tier || "L?"} · ${policyText} · ${statusLabel(p.status) || p.status || "已提议"}`;
+        : p.policy || "策略";
+    return `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} · ${RISK_LABELS[String(p.risk_tier || "")] || p.risk_tier || "风险级别未知"} · ${policyText} · ${statusLabel(p.status) || p.status || "已提议"}`;
   }
-  if (type === "approval.recorded") return `${statusLabel(p.decision) || p.decision || "审批"} · ${event.actor || "—"}`;
-  if (type === "action.executed") return `${p.action_type || "动作"} · ${p.risk_tier || "L?"} · ${p.simulated ? "模拟执行" : "已执行"}`;
+  if (type === "approval.recorded") return `${statusLabel(p.decision) || p.decision || "审批"} · ${event.actor ? actorLabel(event.actor) : "—"}`;
+  if (type === "action.executed") return `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} · ${RISK_LABELS[String(p.risk_tier || "")] || p.risk_tier || "风险级别未知"} · ${p.simulated ? "模拟执行" : "已执行"}`;
   if (type === "action.rolled_back") return `已回滚${p.reason ? ` · ${p.reason}` : ""}`;
   if (type === "policy.denied") return `${p.operation || "动作"} · ${p.reason || "拒绝执行"}`;
-  const entries = Object.entries(p).slice(0, 3).map(([k, v]) => `${k}=${String(v)}`);
+  const entries = Object.entries(p).slice(0, 3).map(([k, v]) => `${k}：${String(v)}`);
   return entries.length ? entries.join(" · ") : "无附加摘要";
 }
 
 function auditEventSearchText(event) {
-  return `${event.event_seq} ${event.event_type} ${AUDIT_EVENT_LABELS[event.event_type] || ""} ${event.actor || ""} ${auditEventSummary(event)} ${JSON.stringify(event.payload || {})}`.toLowerCase();
+  return `${event.event_seq} ${event.event_type} ${AUDIT_EVENT_LABELS[event.event_type] || ""} ${event.actor || ""} ${actorLabel(event.actor)} ${auditEventSummary(event)} ${JSON.stringify(event.payload || {})}`.toLowerCase();
 }
 
 function auditEventMatches(event) {
@@ -2135,9 +3110,9 @@ function auditEventsTable(events) {
         const label = AUDIT_EVENT_LABELS[event.event_type] || event.event_type;
         return `<tr data-importance="${importance}">
           <td class="mono">${esc(event.event_seq)}</td>
-          <td><strong class="event-name">${esc(label)}</strong><span class="sub mono">${esc(event.event_type)}</span><span class="sub mono hash">${esc(shortHash(event.event_hash, 14))}</span></td>
-          <td><span class="event-importance" data-importance="${importance}">${importance === "risk" ? "风险" : importance === "key" ? "关键" : importance === "bulk" ? "批量" : "常规"}</span><span class="event-summary">${esc(auditEventSummary(event))}</span><details><summary class="small">查看原始 payload</summary><pre class="event-payload">${esc(JSON.stringify(event.payload, null, 2))}</pre></details></td>
-          <td class="mono event-actor">${esc(event.actor)}</td>
+          <td><strong class="event-name" title="${esc(event.event_type)}">${esc(label)}</strong></td>
+          <td><span class="event-importance" data-importance="${importance}">${importance === "risk" ? "风险" : importance === "key" ? "关键" : importance === "bulk" ? "批量" : "常规"}</span><span class="event-summary">${esc(auditEventSummary(event))}</span><details><summary class="small">查看原始数据</summary><pre class="event-payload">${esc(JSON.stringify(event.payload, null, 2))}</pre></details></td>
+          <td class="mono event-actor" title="${esc(event.actor)}">${esc(actorLabel(event.actor))}</td>
           <td class="num" title="${esc(event.occurred_at)}">${formatTime(event.occurred_at)}</td>
         </tr>`;
       }).join("")}</tbody>
@@ -2168,6 +3143,7 @@ function renderAuditEventList(events) {
 function wireAudit(selected, events = []) {
   const refresh = $("#refresh-audit");
   if (refresh) refresh.addEventListener("click", () => renderAuditView(selected.case_id));
+  enhanceSelects(app);
 
   document.querySelectorAll("[data-audit-filter]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -2206,7 +3182,7 @@ function wireAudit(selected, events = []) {
       try {
         const verify = await api(`/v1/cases/${encodePath(selected.case_id)}/audit/verify`);
         await copyText(verify.head_hash);
-        toast("head hash 已复制");
+        toast("链头哈希已复制");
       } catch (error) {
         showError(error);
       }
@@ -2249,7 +3225,7 @@ async function downloadReport(caseId, format) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `case-${caseId}.${format === "markdown" ? "md" : "json"}`;
+    link.download = `案件报告.${format === "markdown" ? "md" : "json"}`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -2302,19 +3278,6 @@ function stopDashboardPolling() {
 function dashboardShellHtml() {
   return `
     <section class="page dashboard">
-      <div class="page-head dash-head">
-        <div>
-          <h1>看板</h1>
-          <p>系统状态、案件分布与最近动态，每 5 秒自动刷新。</p>
-        </div>
-        <div class="dash-live">
-          <span class="status-light" id="dash-health" data-state="unknown" role="status" aria-live="polite">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="dash-health-text">检查中</span>
-          </span>
-          <span class="dash-refresh">刷新于 <span id="dash-refresh-time">—</span></span>
-        </div>
-      </div>
       <div id="dash-body"><p class="loading">正在加载运营数据...</p></div>
     </section>
   `;
@@ -2338,9 +3301,10 @@ async function fetchDashboardCases() {
 }
 
 function dashboardCounts(items) {
-  const counts = { total: items.length, pending: 0, high: 0, human: 0, closed: 0 };
+  const counts = { total: items.length, pending: 0, high: 0, critical: 0, human: 0, closed: 0 };
   for (const item of items) {
     if (item.severity === "critical" || item.severity === "high") counts.high += 1;
+    if (item.severity === "critical") counts.critical += 1;
     if (item.status === "awaiting_approval") counts.pending += 1;
     if (item.status === "needs_human") counts.human += 1;
     if (item.status === "closed") counts.closed += 1;
@@ -2379,12 +3343,16 @@ function severityBarTone(severity) {
   return "muted";
 }
 
-function statCardHtml(label, value, hint, tone = "") {
-  return `<div class="stat-card${tone ? ` stat-${tone}` : ""}">
+function statCardInner(label, value, hint) {
+  return `
     <span class="stat-label">${esc(label)}</span>
     <strong class="stat-value">${esc(String(value))}</strong>
     <span class="stat-hint">${esc(hint)}</span>
-  </div>`;
+  `;
+}
+
+function statCardHtml(label, value, hint, tone = "") {
+  return `<div class="stat-card${tone ? ` stat-${tone}` : ""}">${statCardInner(label, value, hint)}</div>`;
 }
 
 function heroStatHtml(label, value, hint) {
@@ -2404,35 +3372,166 @@ function barListHtml(rows, labelFor, toneFor) {
     <div class="bar-row" data-tone="${esc(toneFor(row, index))}">
       <span class="bar-label" title="${esc(labelFor(row))}">${esc(labelFor(row))}</span>
       <span class="bar-track"><span class="bar-fill" style="--bar-scale:${scale.toFixed(3)}"></span></span>
-      <span class="bar-value">${row.count}<span class="bar-pct">${row.percent}%</span></span>
+      <span class="bar-value">${row.count}<span class="bar-pct">（${row.percent}%）</span></span>
     </div>`;
     })
     .join("")}</div>`;
 }
 
-function severityStackHtml(rows) {
-  if (!rows.length) return emptyState("暂无数据");
+function severityPieHtml(rows) {
   const total = rows.reduce((sum, row) => sum + Number(row.count || 0), 0);
-  if (!total) return emptyState("暂无数据");
-  const segments = rows
-    .filter((row) => row.count > 0)
-    .map(
-      (row) =>
-        `<span class="severity-seg" data-tone="${esc(severityBarTone(row.key))}" style="width:${((row.count / total) * 100).toFixed(2)}%"></span>`,
-    )
-    .join("");
-  const legend = rows
-    .map(
-      (row) => `
-    <div class="severity-legend-row" data-tone="${esc(severityBarTone(row.key))}">
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  const legend = SEVERITY_OPTIONS.map((key) => {
+    const row = byKey.get(key) || { key, count: 0, percent: 0 };
+    return `
+    <div class="severity-legend-row" data-tone="${esc(severityBarTone(key))}">
       <span class="severity-swatch" aria-hidden="true"></span>
-      <span class="severity-legend-label">${esc(SEVERITY_LABELS[row.key] || row.key || "未标注")}</span>
+      <span class="severity-legend-label">${esc(SEVERITY_LABELS[key] || key)}</span>
       <span class="severity-legend-count">${row.count}</span>
       <span class="severity-legend-pct">${row.percent}%</span>
-    </div>`,
+    </div>`;
+  }).join("");
+  if (!total) {
+    return `<div class="severity-pie-wrap">
+      <svg class="severity-pie" viewBox="0 0 100 100" role="img" aria-label="严重度分布圆环图，暂无数据">
+        <circle class="severity-pie-track" cx="50" cy="50" r="40"></circle>
+        <text class="severity-pie-total" x="50" y="50" dominant-baseline="central">0</text>
+      </svg>
+      <div class="severity-legend">${legend}</div>
+    </div>`;
+  }
+  const radius = 40;
+  const circumference = 2 * Math.PI * radius;
+  let offset = 0;
+  const arcs = [];
+  for (const row of rows) {
+    const count = Number(row.count || 0);
+    if (!count) continue;
+    const fraction = count / total;
+    const dash = fraction * circumference;
+    arcs.push(
+      `<circle class="severity-arc" data-tone="${esc(severityBarTone(row.key))}" cx="50" cy="50" r="${radius}" style="stroke-dasharray:${dash.toFixed(2)} ${(circumference - dash).toFixed(2)};stroke-dashoffset:${(-offset).toFixed(2)}" data-severity-arc="${esc(row.key)}"></circle>`,
+    );
+    offset += dash;
+  }
+  return `<div class="severity-pie-wrap">
+    <svg class="severity-pie" viewBox="0 0 100 100" role="img" aria-label="严重度分布圆环图，中心为案件总数">
+      <circle class="severity-pie-track" cx="50" cy="50" r="${radius}"></circle>
+      <g transform="rotate(-90 50 50)">${arcs.join("")}</g>
+      <text class="severity-pie-total" x="50" y="50" dominant-baseline="central">${total}</text>
+    </svg>
+    <div class="severity-legend">${legend}</div>
+  </div>`;
+}
+
+function dashboardTrendHtml(items) {
+  const buckets = [];
+  const now = new Date();
+  for (let i = 5; i >= 0; i -= 1) {
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i + 1);
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    buckets.push({
+      label: `${start.getMonth() + 1}/${start.getDate()}`,
+      start: start.getTime(),
+      end: end.getTime(),
+      created: 0,
+      updated: 0,
+      human: 0,
+      criticalHigh: 0,
+    });
+  }
+  const severityRank = (value) => (value === "critical" || value === "high" ? 1 : 0);
+  for (const item of items) {
+    const created = new Date(item.created_at || "").getTime();
+    const updated = new Date(item.updated_at || "").getTime();
+    const isHighRisk = severityRank(item.severity) === 1;
+    const isHuman = item.status === "needs_human" || item.status === "awaiting_approval";
+    for (const bucket of buckets) {
+      if (Number.isFinite(created) && created >= bucket.start && created < bucket.end) {
+        bucket.created += 1;
+        if (isHighRisk) bucket.criticalHigh += 1;
+      }
+      if (Number.isFinite(updated) && updated >= bucket.start && updated < bucket.end) {
+        bucket.updated += 1;
+        if (isHuman) bucket.human += 1;
+      }
+    }
+  }
+  const width = 640;
+  const height = 210;
+  const padLeft = 40;
+  const padRight = 16;
+  const padTop = 18;
+  const padBottom = 30;
+  const series = [
+    { key: "created", label: "新增案件", cls: "trend-created", filled: true },
+    { key: "updated", label: "有更新案件", cls: "trend-updated", filled: false },
+    { key: "human", label: "需人工处理", cls: "trend-human", filled: false },
+    { key: "criticalHigh", label: "高危事件", cls: "trend-critical", filled: false },
+  ];
+  const maxValue = Math.max(1, ...buckets.flatMap((b) => series.map((s) => b[s.key])));
+  const ticks = 4;
+  const tickValues = Array.from({ length: ticks + 1 }, (_, i) => Math.round((maxValue * i) / ticks));
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+  const xAt = (i) => padLeft + (buckets.length === 1 ? plotW / 2 : (i * plotW) / (buckets.length - 1));
+  const yAt = (value) => padTop + plotH - (value / maxValue) * plotH;
+  const smoothPath = (key) => {
+    const pts = buckets.map((b, i) => [xAt(i), yAt(b[key])]);
+    if (pts.length < 3) return `M ${pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(" L ")}`;
+    let path = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[i + 1];
+      const midX = (x0 + x1) / 2;
+      path += ` C ${midX.toFixed(1)} ${y0.toFixed(1)}, ${midX.toFixed(1)} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+    }
+    return path;
+  };
+  const areaPath = (key) => {
+    const line = smoothPath(key);
+    const base = (padTop + plotH).toFixed(1);
+    return `${line} L ${xAt(buckets.length - 1).toFixed(1)} ${base} L ${xAt(0).toFixed(1)} ${base} Z`;
+  };
+  const gridAndAxis = tickValues
+    .map((value, i) => {
+      const y = yAt(value).toFixed(1);
+      return `<line class="trend-grid" x1="${padLeft}" x2="${width - padRight}" y1="${y}" y2="${y}"></line><text class="trend-axis" x="${padLeft - 8}" y="${Number(y) + 4}" text-anchor="end">${value}</text>`;
+    })
+    .join("");
+  const axisTitles = `<text class="trend-axis-title" x="${padLeft - 8}" y="${padTop - 6}" text-anchor="end">件数</text>`;
+  const labels = buckets
+    .map((b, i) => `<text class="trend-label" x="${xAt(i).toFixed(1)}" y="${height - 8}">${esc(b.label)}</text>`)
+    .join("");
+  const seriesLines = series
+    .map(
+      (s) =>
+        `<path class="trend-line ${s.cls}" d="${smoothPath(s.key)}"></path>${s.filled ? `<path class="trend-area ${s.cls}" d="${areaPath(s.key)}"></path>` : ""}${buckets
+          .map(
+            (b, i) =>
+              `<circle class="trend-dot ${s.cls}" cx="${xAt(i).toFixed(1)}" cy="${yAt(b[s.key]).toFixed(1)}" r="3"><title>${esc(b.label)} ${esc(s.label)}：${b[s.key]}</title></circle>`,
+          )
+          .join("")}`,
     )
     .join("");
-  return `<div class="severity-stack" role="img" aria-label="严重度分布">${segments}</div><div class="severity-legend">${legend}</div>`;
+  const legend = series
+    .map((s) => `<span class="trend-legend-item ${s.cls}"><i aria-hidden="true"></i>${esc(s.label)}</span>`)
+    .join("");
+  const today = buckets[buckets.length - 1];
+  return `<section class="surface trend-block">
+    <div class="surface-head"><h2>趋势分析</h2><span class="meta">近 6 天 · 竖轴为案件数量（件）</span></div>
+    <svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="近 6 天案件趋势：新增、有更新、需人工处理、高危事件">
+      ${areaPath ? `<defs><linearGradient id="trend-created-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity="0.16"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>` : ""}
+      ${gridAndAxis}
+      ${axisTitles}
+      ${seriesLines}
+      ${labels}
+    </svg>
+    <div class="trend-legend">
+      ${legend}
+      <span class="trend-max">今日：新增 ${today.created} · 更新 ${today.updated} · 需人工 ${today.human} · 高危 ${today.criticalHigh}</span>
+    </div>
+  </section>`;
 }
 
 function dashboardFeedHtml(items) {
@@ -2445,8 +3544,7 @@ function dashboardFeedHtml(items) {
       (item) => `
     <a class="feed-row" data-feed-case="${esc(item.case_id)}" href="#/cases/${encodePath(item.case_id)}">
       <span class="feed-main">
-        <span class="feed-title">${esc(item.title || item.case_id)}</span>
-        <span class="feed-id mono">${esc(shortId(item.case_id))}</span>
+        <span class="feed-title">${esc(item.title || "未命名案件")}</span>
       </span>
       ${statusBadge(item.status)}
       <span class="feed-time" title="${esc(formatDate(item.updated_at))}">${esc(relativeTime(item.updated_at))}</span>
@@ -2469,34 +3567,41 @@ function dashboardBodyHtml(items) {
   const scenarioRows = dashboardGroups(items, (item) => String(item.scenario_id || "")).sort(
     (a, b) => b.count - a.count || a.key.localeCompare(b.key),
   );
+  const statCard = (label, value, hint, tone, href) =>
+    href
+      ? `<a class="stat-card stat-link${tone ? ` stat-${tone}` : ""}" href="${href}">${statCardInner(label, value, hint)}</a>`
+      : statCardHtml(label, value, hint, tone);
   return `
     <div class="dash-summary">
       ${heroStatHtml("案件总数", counts.total, `${counts.total - counts.closed} 未关闭`)}
       <div class="stat-row">
-        ${statCardHtml("待审批", counts.pending, `占 ${share(counts.pending)}`, counts.pending ? "warn" : "")}
-        ${statCardHtml("高危 P1 + P2", counts.high, `占 ${share(counts.high)}`, counts.high ? "danger" : "")}
-        ${statCardHtml("需人工", counts.human, `占 ${share(counts.human)}`, counts.human ? "warn" : "")}
+        ${statCard("等待审批", counts.pending, `占 ${share(counts.pending)} · 点击前往审批台`, counts.pending ? "warn" : "", "#/approvals")}
+        ${statCard("高危案件", counts.high, `严重+高级别占 ${share(counts.high)}`, counts.high ? "danger" : "", "#/cases")}
+        ${statCard("需人工处理", counts.human, `占 ${share(counts.human)} · 点击前往处理`, counts.human ? "warn" : "", "#/cases?status=needs_human")}
         ${statCardHtml("已闭环", counts.closed, `占 ${share(counts.closed)}`, counts.closed ? "success" : "")}
       </div>
     </div>
-    <div class="dist-grid">
+    <div class="dash-mid-grid">
+      ${dashboardTrendHtml(items)}
       <section class="surface dist-block">
         <div class="surface-head"><h2>案件状态分布</h2><span class="meta">${statusRows.length} 种状态</span></div>
         ${barListHtml(statusRows, (row) => statusLabel(row.key), (row) => statusBarTone(row.key))}
       </section>
       <section class="surface dist-block">
         <div class="surface-head"><h2>严重度分布</h2><span class="meta">${severityRows.length} 个级别</span></div>
-        ${severityStackHtml(severityRows)}
-      </section>
-      <section class="surface dist-block dist-wide">
-        <div class="surface-head"><h2>场景分布</h2><span class="meta">${scenarioRows.length} 个场景</span></div>
-        ${barListHtml(scenarioRows.slice(0, 8), (row) => row.key || "未标注", (_row, index) => index === 0 ? "accent" : "neutral")}
+        ${severityPieHtml(severityRows)}
       </section>
     </div>
-    <section class="surface dash-feed">
-      <div class="surface-head"><h2>最近动态</h2><span class="meta">按更新时间倒序 · 前 ${DASHBOARD_FEED_LIMIT} 条</span></div>
-      ${dashboardFeedHtml(items)}
-    </section>
+    <div class="dash-bottom-grid">
+      <section class="surface dist-block dash-scenario">
+        <div class="surface-head"><h2>场景分布</h2><span class="meta">${scenarioRows.length} 个场景</span></div>
+        ${barListHtml(scenarioRows.slice(0, 8), (row) => row.key ? scenarioDisplayName(row.key) : "未标注", (_row, index) => index === 0 ? "accent" : "neutral")}
+      </section>
+      <section class="surface dash-feed">
+        <div class="surface-head"><h2>最近动态</h2><span class="meta">按更新时间倒序 · 前 ${DASHBOARD_FEED_LIMIT} 条</span></div>
+        ${dashboardFeedHtml(items)}
+      </section>
+    </div>
   `;
 }
 
@@ -2520,27 +3625,6 @@ function renderDashboardData(items) {
     body.innerHTML = dashboardBodyHtml(items);
   }
   refreshDashboardTimes(items);
-  const stamp = $("#dash-refresh-time");
-  if (stamp) {
-    stamp.textContent = new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).format(new Date());
-  }
-}
-
-function setDashboardHealth(payload) {
-  const light = $("#dash-health");
-  const text = $("#dash-health-text");
-  if (!light || !text) return;
-  const healthy = Boolean(payload) && payload.status === "ok" && payload.db === "ok";
-  light.dataset.state = healthy ? "up" : "down";
-  text.textContent = healthy ? "系统正常" : "服务异常";
-  light.title = healthy
-    ? `healthz ok · version ${payload.version || "?"} · ${formatDate(payload.time)}`
-    : "healthz 请求失败";
 }
 
 function relativeTime(value) {
@@ -2562,22 +3646,13 @@ async function refreshDashboard(token) {
   if (token !== viewToken || dashboardBusy) return;
   dashboardBusy = true;
   try {
-    const [casesResult, healthResult] = await Promise.allSettled([
-      fetchDashboardCases(),
-      api("/healthz"),
-    ]);
+    const casesResult = await fetchDashboardCases();
     if (token !== viewToken) return;
-    setDashboardHealth(healthResult.status === "fulfilled" ? healthResult.value : null);
-    if (casesResult.status === "rejected") {
-      dashboardHasError = true;
-      showError(casesResult.reason);
-      return;
-    }
     if (dashboardHasError) {
       dashboardHasError = false;
       clearError();
     }
-    renderDashboardData(casesResult.value);
+    renderDashboardData(casesResult);
   } finally {
     dashboardBusy = false;
   }
@@ -2603,20 +3678,74 @@ async function renderDashboardView() {
 /* Bootstrap                                                           */
 /* ------------------------------------------------------------------ */
 
-const actorBox = document.querySelector(".actor-box");
+const ROLE_LABELS = { analyst: "分析员", approver: "审批人" };
+const IDENTITY_SOURCE_LABELS = { static: "静态配置", password: "密码登录", token: "访问令牌" };
 
-function renderLogin(message = "") {
+const actorBox = document.querySelector(".actor-box");
+const authOverlay = document.getElementById("auth-overlay");
+const authDialog = document.querySelector(".auth-dialog");
+const authError = document.getElementById("auth-error");
+const authForm = document.getElementById("auth-form");
+const authModeHint = document.getElementById("auth-mode-hint");
+let authConfigCache = null;
+
+async function authConfig() {
+  if (authConfigCache) return authConfigCache;
+  try {
+    authConfigCache = await api("/v1/auth/config");
+  } catch {
+    authConfigCache = { mode: "password", password_login: true };
+  }
+  return authConfigCache;
+}
+
+function setAuthError(message) {
+  if (!authError) return;
+  if (message) {
+    authError.textContent = message;
+    authError.hidden = false;
+  } else {
+    authError.textContent = "";
+    authError.hidden = true;
+  }
+}
+
+function showAuthOverlay() {
+  if (!authOverlay) {
+    renderLoginFallback();
+    return;
+  }
+  stopDashboardPolling();
+  stopSysStatusPolling();
+  stopEnvMetricsPolling();
+  document.body.classList.add("auth-pending");
+  app.innerHTML = "<p class=\"loading\">正在加载 AI 调查台...</p>";
   if (logoutButton) logoutButton.hidden = true;
+  actorOutput.textContent = "未登录";
+  actorOutput.title = "登录后由服务端会话决定";
+  setAuthError("");
+  authOverlay.hidden = false;
+  const usernameInput = authForm && authForm.elements.username;
+  if (usernameInput) usernameInput.focus();
+}
+
+async function enterApp() {
+  authConfigCache = null;
+  if (authOverlay) authOverlay.hidden = true;
+  document.body.classList.remove("auth-pending");
+  startSysStatusPolling();
+  startEnvMetricsPolling();
+  renderRoute();
+}
+
+function renderLoginFallback() {
   app.innerHTML = `
     <section class="surface login-panel">
       <h1>登录 SOC-Agent</h1>
-      <p class="muted">使用 API token 或 OIDC access token 建立服务端会话。令牌不会写入前端代码或 localStorage。</p>
-      ${message ? `<p class="form-error">${esc(message)}</p>` : ""}
       <form id="login-form" class="login-form">
         <label class="field"><span>访问令牌</span><input type="password" name="token" autocomplete="off" required></label>
         <div class="form-actions"><button type="submit" class="primary">登录</button></div>
       </form>
-      <p class="small muted">静态模式使用服务端配置的 analyst/approver token；OIDC 模式粘贴 access token。</p>
     </section>
   `;
   const form = $("#login-form");
@@ -2627,38 +3756,70 @@ function renderLogin(message = "") {
     const button = form.querySelector("button[type=submit]");
     const done = setBusy(button, "登录中…");
     try {
-      const response = await fetch("/v1/auth/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ token }),
-      });
-      if (response.status === 404 || response.status === 401) {
-        // 该本地服务未实现会话接口（返回 401/404）时，回退到 Bearer token；
-        // 随后 /v1/me 仍会用同一 token 做真实校验，错误 token 不会通过。
-        window.sessionStorage.setItem("soc-agent.token", token);
-        if (await loadIdentity()) {
-          renderRoute();
-          return;
-        }
-        window.sessionStorage.removeItem("soc-agent.token");
-        throw new ApiError("登录失败：服务端不支持会话接口，且 token 无效");
+      window.sessionStorage.setItem("soc-agent.token", token);
+      if (await loadIdentity()) {
+        await enterApp();
+        return;
       }
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        throw new ApiError(
-          (data && data.error && data.error.message) || "登录失败",
-          { status: response.status },
-        );
-      }
-      if (await loadIdentity()) renderRoute();
+      window.sessionStorage.removeItem("soc-agent.token");
+      throw new ApiError("登录失败：token 无效");
     } catch (error) {
       showError(error);
-      renderLogin(errorMessage(error));
     } finally {
       done();
     }
   });
+}
+
+function renderLogin(message = "") {
+  if (!authOverlay || !authForm) {
+    renderLoginFallback();
+    if (message) showError(new ApiError(message));
+    return;
+  }
+  showAuthOverlay();
+  if (message) setAuthError(message);
+  authConfig().then((config) => {
+    if (!authModeHint) return;
+    if (config.mode === "password" && config.password_login) {
+      authModeHint.textContent = "";
+    } else {
+      authModeHint.textContent = "当前部署为令牌模式：请在账号栏粘贴访问令牌，密码留空。";
+    }
+  });
+}
+
+async function submitAuth(formData) {
+  const username = String(formData.get("username") || "").trim();
+  const password = String(formData.get("password") || "");
+  if (!username) throw new ApiError("请输入账号");
+  const config = await authConfig();
+  const passwordLogin = Boolean(config.mode === "password" && config.password_login);
+  if (passwordLogin && !password) throw new ApiError("请输入密码");
+  const body = passwordLogin
+    ? { username, password }
+    : { token: password || username };
+  const response = await fetch("/v1/auth/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+  });
+  if (response.ok) {
+    if (!passwordLogin) {
+      window.sessionStorage.setItem("soc-agent.token", body.token);
+    }
+    if (await loadIdentity()) {
+      await enterApp();
+      return;
+    }
+    throw new ApiError("登录成功但会话校验失败，请重试");
+  }
+  const data = await response.json().catch(() => null);
+  throw new ApiError(
+    (data && data.error && data.error.message) || `登录失败（HTTP ${response.status}）`,
+    { status: response.status },
+  );
 }
 
 async function loadIdentity() {
@@ -2670,18 +3831,34 @@ async function loadIdentity() {
   });
   if (!response.ok) return false;
   currentIdentity = await response.json();
-  actorOutput.textContent = currentIdentity.actor_id;
-  actorOutput.title = `${currentIdentity.role} · ${currentIdentity.source}`;
+  actorOutput.textContent = actorLabel(currentIdentity.actor_id);
+  actorOutput.title = `${currentIdentity.actor_id} · ${ROLE_LABELS[currentIdentity.role] || currentIdentity.role || "未知角色"} · ${IDENTITY_SOURCE_LABELS[currentIdentity.source] || currentIdentity.source || "未知来源"}`;
   if (logoutButton) logoutButton.hidden = false;
   return true;
 }
 
 async function bootstrapAuth() {
   if (await loadIdentity()) {
-    renderRoute();
+    await enterApp();
     return;
   }
   renderLogin();
+}
+
+if (authForm) {
+  authForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = authForm.querySelector("button[type=submit]");
+    const done = setBusy(button, "登录中…");
+    setAuthError("");
+    try {
+      await submitAuth(new FormData(authForm));
+    } catch (error) {
+      setAuthError(errorMessage(error));
+    } finally {
+      done();
+    }
+  });
 }
 
 if (logoutButton) {
