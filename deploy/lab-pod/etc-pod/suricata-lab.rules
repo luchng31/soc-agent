@@ -1,0 +1,8 @@
+# SOC-LAB 自研 Suricata 规则 —— 明文 HTTP(8081) 入口的注入/扫描检测
+# 说明：TLS(8443) 载荷对 NDR 不可见，SQLi campaign 走 8081 明文路径（见 网络映射.md §5）
+alert http any any -> $HOME_NET 8081 (msg:"SOC-LAB SQLi union select in URI"; flow:established,to_server; http.uri; content:"union"; nocase; content:"select"; nocase; distance:0; sid:1000001; rev:1;)
+alert http any any -> $HOME_NET 8081 (msg:"SOC-LAB SQLi quote-or boolean in URI"; flow:established,to_server; http.uri; content:"' or"; nocase; sid:1000002; rev:1;)
+alert http any any -> $HOME_NET 8081 (msg:"SOC-LAB SQLi information_schema probe"; flow:established,to_server; http.uri; content:"information_schema"; nocase; sid:1000003; rev:1;)
+alert http any any -> $HOME_NET 8081 (msg:"SOC-LAB SQLi sleep probe"; flow:established,to_server; http.uri; content:"sleep("; nocase; sid:1000004; rev:1;)
+alert http any any -> $HOME_NET 8081 (msg:"SOC-LAB scanner user-agent"; flow:established,to_server; http.user_agent; content:"sqlmap"; nocase; sid:1000005; rev:1;)
+alert http any any -> $HOME_NET 8081 (msg:"SOC-LAB path traversal probe"; flow:established,to_server; http.uri; content:"../"; sid:1000006; rev:1;)

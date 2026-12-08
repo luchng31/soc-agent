@@ -1,0 +1,50 @@
+<group name="soc_lab,">
+
+  <!-- EDR 等价源：sysmon-lab JSON spool（源头模拟，下游全真实）
+       注意：log_format json 的事件上 match 不求值（实测），必须用 field；
+       嵌套字段（点路径）field 也不可用，顶层字段可用 -->
+  <rule id="100410" level="8">
+    <decoded_as>json</decoded_as>
+    <field name="provider">^sysmon-lab$</field>
+    <field name="event_id">^1$</field>
+    <description>sysmon-lab: ProcessCreate</description>
+    <group>soc_edr,</group>
+  </rule>
+
+  <rule id="100411" level="12">
+    <if_sid>100410</if_sid>
+    <field name="command_line">/tmp/payload</field>
+    <description>sysmon-lab: suspicious command line (payload drop)</description>
+    <group>soc_edr,attack,</group>
+  </rule>
+
+  <rule id="100412" level="12">
+    <if_sid>100410</if_sid>
+    <field name="command_line">cobalt</field>
+    <description>sysmon-lab: suspicious command line (cobalt)</description>
+    <group>soc_edr,attack,</group>
+  </rule>
+
+  <rule id="100413" level="12">
+    <if_sid>100410</if_sid>
+    <field name="command_line">-enc</field>
+    <description>sysmon-lab: suspicious command line (encoded powershell)</description>
+    <group>soc_edr,attack,</group>
+  </rule>
+
+  <rule id="100414" level="12">
+    <if_sid>100410</if_sid>
+    <field name="command_line">http://[0-9]</field>
+    <description>sysmon-lab: suspicious outbound http fetch</description>
+    <group>soc_edr,attack,</group>
+  </rule>
+
+  <rule id="100420" level="6">
+    <decoded_as>json</decoded_as>
+    <field name="provider">^sysmon-lab$</field>
+    <field name="event_id">^3$</field>
+    <description>sysmon-lab: NetworkConnect</description>
+    <group>soc_edr,</group>
+  </rule>
+
+</group>

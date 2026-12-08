@@ -1,0 +1,57 @@
+%YAML 1.1
+---
+# SOC-LAB 最小 Suricata 配置：pcap 抓 lo（af-packet 不支持 loopback）
+# HOME_NET=Pod eth0 IP（WAF/靶面监听地址）；攻击源 127.0.0.1 落入 EXTERNAL_NET
+vars:
+  address-groups:
+    HOME_NET: "[__POD_IP__]"
+    EXTERNAL_NET: "!$HOME_NET"
+  port-groups:
+    HTTP_PORTS: "8081"
+    SSH_PORTS: "2223"
+
+default-rule-path: /etc/suricata/rules
+rule-files:
+  - soc-lab.rules
+classification-file: /etc/suricata/classification.config
+reference-config-file: /etc/suricata/reference.config
+
+pcap:
+  - interface: lo
+    threads: 1
+    buffer-size: 32mb
+    checksum-checks: no
+
+stream:
+  reassembly-depth: 1mb
+  midstream: true
+  async-oneside: true
+
+app-layer:
+  protocols:
+    http:
+      enabled: yes
+    tls:
+      enabled: yes
+
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types:
+        - alert
+  - fast:
+      enabled: no
+  - stats:
+      enabled: no
+
+logging:
+  default-log-level: notice
+  outputs:
+    - console:
+        enabled: yes
+    - file:
+        enabled: yes
+        level: info
+        filename: suricata.log
