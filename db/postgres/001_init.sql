@@ -583,3 +583,28 @@ DROP TRIGGER IF EXISTS audit_events_no_mutation ON audit_events;
 CREATE TRIGGER audit_events_no_mutation
 BEFORE UPDATE OR DELETE ON audit_events
 FOR EACH ROW EXECUTE FUNCTION reject_audit_mutation();
+
+-- ---------------------------------------------------------------------------
+-- model configuration (panel "模型配置", mirrors db/sqlite/009_llm.sql)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS llm_config (
+  id integer PRIMARY KEY CHECK (id = 1),
+  base_url text NOT NULL DEFAULT '',
+  api_key text NOT NULL DEFAULT '',
+  model text NOT NULL DEFAULT '',
+  user_agent text NOT NULL DEFAULT 'soc-agent-bare/0.2',
+  temperature double precision NOT NULL DEFAULT 0.2
+    CHECK (temperature >= 0 AND temperature <= 2),
+  max_tokens integer NOT NULL DEFAULT 1024 CHECK (max_tokens >= 1),
+  timeout_seconds integer NOT NULL DEFAULT 60
+    CHECK (timeout_seconds >= 1 AND timeout_seconds <= 300),
+  json_mode boolean NOT NULL DEFAULT true,
+  analysis_mode text NOT NULL DEFAULT 'auto'
+    CHECK (analysis_mode IN ('auto', 'simulated', 'llm')),
+  enabled boolean NOT NULL DEFAULT false,
+  updated_at timestamptz,
+  updated_by text
+);
+
+INSERT INTO llm_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
