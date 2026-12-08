@@ -316,6 +316,77 @@ class W6ApiTest(unittest.TestCase):
         self.assertIn("/v1/cases/{case_id}/actions", paths)
         self.assertIn("/v1/cases/{case_id}/agent/run", paths)
         self.assertIn("/v1/admin/graph/rebuild", paths)
+        self.assertIn("/v1/playbooks", paths)
+        self.assertIn("/v1/llm/config", paths)
+
+    def test_playbooks_library_and_match(self) -> None:
+        library = self.client.get("/v1/playbooks", headers=self.headers)
+        self.assertEqual(library.status_code, 200, library.text)
+        payload = library.json()
+        self.assertEqual(payload["directory"], "playbooks")
+        self.assertEqual(payload["count"], 3)
+        self.assertEqual(payload["errors"], [])
+
+        matched = self.client.get(
+            "/v1/playbooks/match?rule_id=942100", headers=self.headers
+        )
+        self.assertEqual(matched.status_code, 200, matched.text)
+        self.assertEqual(
+            [item["id"] for item in matched.json()["matched"]],
+            ["sql_injection"],
+        )
+        self.assertEqual(matched.json()["policy"]["actions"], ["block_ip"])
+
+        invalid = self.client.get("/v1/playbooks/match", headers=self.headers)
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.json()["error"]["code"], "VALIDATION_ERROR")
+
+    def test_llm_config_masking_and_validation(self) -> None:
+        response = self.client.get("/v1/llm/config", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["api_key_set"])
+
+        saved = self.client.post(
+            "/v1/llm/config",
+            json={
+                "base_url": "https://llm.test/v1",
+                "api_key": "sk-secret-9ab2",
+                "model": "test-model",
+                "enabled": True,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["api_key"], "***9ab2")
+        self.assertTrue(saved.json()["api_key_set"])
+
+        fetched = self.client.get("/v1/llm/config", headers=self.headers)
+        self.assertEqual(fetched.json()["api_key"], "***9ab2")
+
+        invalid = self.client.post(
+            "/v1/llm/config", json={"temperature": 9}, headers=self.headers
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.json()["error"]["code"], "VALIDATION_ERROR")
+
+        invalid = self.client.post(
+            "/v1/llm/config", json={"unknown_field": 1}, headers=self.headers
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("unknown fields", invalid.json()["error"]["message"])
+
+        forbidden = self.client.post(
+            "/v1/llm/config",
+            json={"model": "x"},
+            headers={"Authorization": "Bearer bare-approver-beta3"},
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+    def test_llm_test_reports_unconfigured(self) -> None:
+        response = self.client.post("/v1/llm/test", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["ok"])
+        self.assertIn("required", response.json()["error"])
 
 
 if __name__ == "__main__":
