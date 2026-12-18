@@ -81,7 +81,7 @@ class PlaybookLibraryTest(unittest.TestCase):
 
     def test_match_by_rule_id(self) -> None:
         matched = match_playbooks(
-            [_alert(rule_id="942100")], [_SQL_PLAYBOOK]
+            [_alert(rule_id="942100", source_type="waf")], [_SQL_PLAYBOOK]
         )
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["id"], "sql_injection")
@@ -89,14 +89,18 @@ class PlaybookLibraryTest(unittest.TestCase):
 
     def test_match_by_pattern_fallback(self) -> None:
         matched = match_playbooks(
-            [_alert(rule_id="unknown-1", title="Union Select probe")], [_SQL_PLAYBOOK]
+            [_alert(rule_id="unknown-1", title="Union Select probe", source_type="waf")],
+            [_SQL_PLAYBOOK],
         )
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["matched_by"][0]["pattern"], "(?i)union\\s+select")
 
     def test_multiple_hits_aggregate_into_one_entry(self) -> None:
         matched = match_playbooks(
-            [_alert(alert_id="a1", rule_id="942100"), _alert(alert_id="a2", rule_id="1000001")],
+            [
+                _alert(alert_id="a1", rule_id="942100", source_type="waf"),
+                _alert(alert_id="a2", rule_id="1000001", source_type="ndr"),
+            ],
             [_SQL_PLAYBOOK],
         )
         self.assertEqual(len(matched), 1)
@@ -104,6 +108,26 @@ class PlaybookLibraryTest(unittest.TestCase):
 
     def test_no_match_returns_empty(self) -> None:
         self.assertEqual(match_playbooks([_alert()], [_SQL_PLAYBOOK]), [])
+
+    def test_source_types_scope_the_match(self) -> None:
+        self.assertEqual(
+            match_playbooks(
+                [_alert(rule_id="942100", source_type="identity")], [_SQL_PLAYBOOK]
+            ),
+            [],
+        )
+        matched = match_playbooks(
+            [_alert(rule_id="942100", source_type="waf")], [_SQL_PLAYBOOK]
+        )
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(
+            len(
+                match_playbooks(
+                    [_alert(rule_id="942100", source_type="")], [_SQL_PLAYBOOK]
+                )
+            ),
+            1,
+        )
 
     def test_policy_aggregation_and_grading(self) -> None:
         matched = [{"id": "sql_injection", "response": _SQL_PLAYBOOK["response"]}]
@@ -290,7 +314,7 @@ class PlaybookInjectionTest(unittest.TestCase):
         )
         captured: dict = {}
 
-        def fake_chat(conn_ref, messages):  # type: ignore[no-untyped-def]
+        def fake_chat(conn_ref, messages, max_tokens=None):  # type: ignore[no-untyped-def]
             captured["system"] = messages[0]["content"]
             return {
                 "text": analysis_json,

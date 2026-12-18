@@ -33,6 +33,10 @@ from typing import Any
 from .server import canonical_json, now_iso
 
 DEFAULT_USER_AGENT = "soc-agent-bare/0.2"
+# The analyst verdict (summary + up to 3 claims + recommendation) ran to ~1086
+# output tokens on a 36-evidence case; 1024 truncated mid-JSON and forced a
+# wasted round-trip. 2048 leaves headroom for the richest platform context.
+DEFAULT_MAX_TOKENS = 2048
 CONFIG_FIELDS = (
     "base_url",
     "api_key",
@@ -79,7 +83,7 @@ def get_config(conn: sqlite3.Connection) -> dict[str, Any]:
             "model": "",
             "user_agent": DEFAULT_USER_AGENT,
             "temperature": 0.2,
-            "max_tokens": 1024,
+            "max_tokens": DEFAULT_MAX_TOKENS,
             "timeout_seconds": 60,
             "json_mode": True,
             "analysis_mode": "auto",
@@ -259,8 +263,16 @@ def _completion_url(base_url: str) -> str:
     return f"{url}/chat/completions"
 
 
-def chat(conn: sqlite3.Connection, messages: list[dict[str, str]]) -> dict[str, Any]:
+def chat(
+    conn: sqlite3.Connection,
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int | None = None,
+) -> dict[str, Any]:
     """Perform one OpenAI-compatible chat completion and return usage details.
+
+    ``max_tokens`` overrides the stored config for one call (used by the repair
+    loop when a response was truncated by the configured budget).
 
     Raises :class:`LlmNotConfigured` when the stored config is incomplete and
     :class:`LlmError` for transport/HTTP/parse failures.
@@ -273,11 +285,18 @@ def chat(conn: sqlite3.Connection, messages: list[dict[str, str]]) -> dict[str, 
     if not base_url or not api_key or not model:
         raise LlmNotConfigured("base_url, api_key and model are all required")
 
+    limit = int(config.get("max_tokens", DEFAULT_MAX_TOKENS))
+    if max_tokens is not None:
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+            raise ValueError("max_tokens override must be an integer")
+        if not 1 <= max_tokens <= 65536:
+            raise ValueError("max_tokens override must be between 1 and 65536")
+        limit = max_tokens
     body: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": float(config.get("temperature", 0.2)),
-        "max_tokens": int(config.get("max_tokens", 1024)),
+        "max_tokens": limit,
     }
     if config.get("json_mode"):
         body["response_format"] = {"type": "json_object"}
@@ -361,7 +380,10 @@ def analyze_case(
     """Ask the model for a JSON verdict and validate minimal required keys.
 
     Performs at most one repair round-trip when the output is not valid JSON
-    or misses a required key (mirroring the ``app_w6`` agent repair loop).
+    or misses a required key (mirroring the ``app_w6`` agent repair loop).  A
+    response cut off by ``max_tokens`` (``finish_reason="length"``) is retried
+    once with a doubled budget and a compactness instruction, because resending
+    the same prompt at the same cap would truncate identically.
     """
 
     messages: list[dict[str, str]] = [
@@ -369,8 +391,10 @@ def analyze_case(
         {"role": "user", "content": user_prompt},
     ]
     last_error = ""
+    truncated = False
+    budget_override: int | None = None
     for attempt in range(_MAX_REPAIR_ATTEMPTS):
-        result = chat(conn, messages)
+        result = chat(conn, messages, max_tokens=budget_override)
         try:
             parsed = json.loads(_extract_json(result["text"]))
             if not isinstance(parsed, dict):
@@ -383,19 +407,33 @@ def analyze_case(
             last_error = str(exc)[:1200]
             if attempt == _MAX_REPAIR_ATTEMPTS - 1:
                 break
+            if result.get("finish_reason") == "length":
+                truncated = True
+                current = (
+                    budget_override
+                    if budget_override is not None
+                    else int(get_config(conn).get("max_tokens", DEFAULT_MAX_TOKENS))
+                )
+                budget_override = min(65536, max(current * 2, 512))
+                repair = (
+                    "上一次输出因长度上限被截断，JSON 不完整：\n"
+                    f"{last_error}\n"
+                    "请输出更紧凑的合法 JSON：summary 不超过 3 句，claims 不超过 3 条，"
+                    "reason 不超过 80 字；只输出一个 JSON 对象，不要解释，不要 Markdown。"
+                )
+            else:
+                repair = (
+                    "上一次输出不是合法的 JSON 或缺少必需字段：\n"
+                    f"{last_error}\n"
+                    "请只输出一个合法的 JSON 对象，不要解释，不要 Markdown。"
+                )
             messages = [
                 *messages,
                 {"role": "assistant", "content": result["text"]},
-                {
-                    "role": "user",
-                    "content": (
-                        "上一次输出不是合法的 JSON 或缺少必需字段：\n"
-                        f"{last_error}\n"
-                        "请只输出一个合法的 JSON 对象，不要解释，不要 Markdown。"
-                    ),
-                },
+                {"role": "user", "content": repair},
             ]
-    raise LlmError(f"model output failed JSON validation: {last_error}")
+    suffix = " (output truncated by max_tokens)" if truncated else ""
+    raise LlmError(f"model output failed JSON validation: {last_error}{suffix}")
 
 
 def test_connection(conn: sqlite3.Connection) -> dict[str, Any]:

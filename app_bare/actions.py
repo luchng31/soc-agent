@@ -503,13 +503,6 @@ def approve_action(
             raise InvalidTransition(
                 f"action {action_id} is {action['status']}, not pending_approval"
             )
-        if approver == action["requested_by"] and not super_admin:
-            _audit_denied(
-                conn, action["case_id"], trace_id, action_id, "approve",
-                "approver_is_requester",
-            )
-            raise PolicyDenied("approver_is_requester")
-
         current_snapshot = case["evidence_snapshot_hash"]
         if (
             evidence_snapshot_hash != current_snapshot
@@ -524,8 +517,7 @@ def approve_action(
         approval_id = str(uuid.uuid4())
         decided_at = now.isoformat()
         expires_at = approval_expiry(now) if decision == "approved" else None
-        self_approval_override = super_admin and approver == action["requested_by"]
-        recorded_approver = "policy:super" if self_approval_override else approver
+        recorded_approver = approver
         conn.execute(
             "INSERT INTO approvals "
             "(approval_id, action_id, decision, approver, reason, "
@@ -559,7 +551,7 @@ def approve_action(
                 "decision": decision,
                 "evidence_snapshot_hash": evidence_snapshot_hash,
                 "expires_at": expires_at,
-                "super_admin_self_approval": bool(self_approval_override),
+                "self_approval": approver == action["requested_by"],
             },
         )
         result = get_action(conn, action_id)

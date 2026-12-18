@@ -125,6 +125,122 @@ def action_public(item: dict[str, Any]) -> dict[str, Any]:
     return public
 
 
+def _latest_audit_payload(
+    conn: sqlite3.Connection, case_id: str, event_type: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT payload FROM audit_events WHERE case_id = ? AND event_type = ? "
+        "ORDER BY event_seq DESC LIMIT 1",
+        (case_id, event_type),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = json.loads(row["payload"])
+    return payload if isinstance(payload, dict) else None
+
+
+def _triage_section(
+    conn: sqlite3.Connection, case_id: str
+) -> dict[str, Any] | None:
+    """Expose the latest model triage assessment for the operator UI."""
+
+    payload = _latest_audit_payload(conn, case_id, "triage.llm_analysis")
+    if payload is None:
+        return None
+    section: dict[str, Any] = {
+        "used": bool(payload.get("ok")),
+        "analysis_mode": payload.get("analysis_mode"),
+    }
+    for key in (
+        "severity",
+        "priority",
+        "entities",
+        "hypotheses",
+        "recommended_tools",
+        "rationale",
+        "model",
+        "finish_reason",
+        "input_tokens",
+        "output_tokens",
+        "latency_ms",
+        "error",
+    ):
+        if payload.get(key) is not None:
+            section[key] = payload[key]
+    return section
+
+
+def _plan_section(
+    conn: sqlite3.Connection, case_id: str
+) -> dict[str, Any] | None:
+    """Expose the latest model investigation plan for the operator UI."""
+
+    payload = _latest_audit_payload(conn, case_id, "investigate.plan")
+    if payload is None:
+        return None
+    section: dict[str, Any] = {
+        "used": bool(payload.get("used")),
+        "analysis_mode": payload.get("analysis_mode"),
+    }
+    for key in (
+        "sources",
+        "window_minutes",
+        "focus_entities",
+        "objective",
+        "rationale",
+        "model",
+        "finish_reason",
+        "input_tokens",
+        "output_tokens",
+        "latency_ms",
+        "error",
+    ):
+        if payload.get(key) is not None:
+            section[key] = payload[key]
+    return section
+
+
+def _llm_analysis_section(
+    conn: sqlite3.Connection, case_id: str
+) -> dict[str, Any] | None:
+    """Expose the latest model verdict recorded by the investigator.
+
+    Derived from the ``investigate.llm_analysis`` audit event so the operator
+    UI shows exactly what the model concluded (or why it degraded), without a
+    second source of truth.
+    """
+
+    row = conn.execute(
+        "SELECT payload FROM audit_events WHERE case_id = ? "
+        "AND event_type = 'investigate.llm_analysis' "
+        "ORDER BY event_seq DESC LIMIT 1",
+        (case_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = json.loads(row["payload"])
+    section: dict[str, Any] = {
+        "used": bool(payload.get("ok")),
+        "analysis_mode": payload.get("analysis_mode"),
+    }
+    for key in (
+        "model",
+        "finish_reason",
+        "severity",
+        "summary",
+        "recommendation",
+        "playbook_policy",
+        "claims_count",
+        "input_tokens",
+        "output_tokens",
+        "latency_ms",
+        "error",
+    ):
+        if payload.get(key) is not None:
+            section[key] = payload[key]
+    return section
+
+
 def case_detail(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     item = case_dict(conn, row)
     if _table_exists(conn, "claims"):
@@ -142,6 +258,9 @@ def case_detail(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         ]
     else:
         item["actions"] = []
+    item["llm_analysis"] = _llm_analysis_section(conn, row["id"])
+    item["triage"] = _triage_section(conn, row["id"])
+    item["investigation_plan"] = _plan_section(conn, row["id"])
     return item
 
 

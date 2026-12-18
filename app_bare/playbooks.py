@@ -109,6 +109,11 @@ def match_playbooks(
     for playbook in library:
         rule_ids = {str(item) for item in playbook["match"].get("rule_ids") or []}
         patterns = playbook["match"].get("patterns") or []
+        source_types = {
+            str(item).strip()
+            for item in (playbook["match"].get("source_types") or [])
+            if str(item).strip()
+        }
         compiled = []
         for pattern in patterns:
             try:
@@ -117,6 +122,11 @@ def match_playbooks(
                 continue
         hits: list[dict[str, str]] = []
         for alert in alerts:
+            alert_source = str(alert.get("source_type") or "").strip()
+            # A declared source_types list scopes the playbook to those feeds;
+            # alerts without a source_type (dry-run/callers) stay unconstrained.
+            if source_types and alert_source and alert_source not in source_types:
+                continue
             alert_rule = str(alert.get("rule_id") or "")
             if alert_rule and alert_rule in rule_ids:
                 hits.append(

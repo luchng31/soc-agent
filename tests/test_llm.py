@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from app_bare import llm
+from app_bare import api_views
 from app_bare import server as core
 from app_bare.app import LocalHandler
 from app_bare.auth import ANALYST_TOKEN, APPROVER_TOKEN
@@ -106,6 +107,7 @@ class LlmConfigApiTest(unittest.TestCase):
         self.assertFalse(payload["api_key_set"])
         self.assertEqual(payload["api_key"], "")
         self.assertEqual(payload["analysis_mode"], "auto")
+        self.assertEqual(payload["max_tokens"], 2048)
         self.assertFalse(payload["enabled"])
 
     def test_save_config_roundtrip_and_masking(self) -> None:
@@ -243,6 +245,7 @@ class LlmConfigApiTest(unittest.TestCase):
 
         self.assertEqual(captured["url"], "https://llm.test/v1/chat/completions")
         self.assertEqual(captured["body"]["model"], "test-model")
+        self.assertEqual(captured["body"]["max_tokens"], 2048)
         headers = {key.lower(): value for key, value in captured["headers"].items()}
         self.assertEqual(headers["authorization"], "Bearer sk-xyz")
         self.assertEqual(headers["user-agent"], "ua-check/1")
@@ -328,7 +331,7 @@ class LlmAnalysisTest(unittest.TestCase):
         self._configure_llm(conn)
         conn.close()
 
-        def fake_chat(conn_ref, messages):  # type: ignore[no-untyped-def]
+        def fake_chat(conn_ref, messages, max_tokens=None):  # type: ignore[no-untyped-def]
             return {
                 "text": self._analysis_json(),
                 "model": "test-model",
@@ -489,3 +492,89 @@ class LlmAnalysisTest(unittest.TestCase):
 
         self.assertFalse(summary["llm_analysis"]["used"])
         chat_mock.assert_not_called()
+
+    def test_truncated_output_retries_with_larger_budget(self) -> None:
+        conn = core.connect()
+        self._configure_llm(conn)
+        llm.save_config(conn, {"max_tokens": 64}, "test")
+        budgets: list[int | None] = []
+
+        def fake_chat(conn_ref, messages, max_tokens=None):  # type: ignore[no-untyped-def]
+            budgets.append(max_tokens)
+            if len(budgets) == 1:
+                return {
+                    "text": '{"summary": "被截断',
+                    "model": "test-model",
+                    "finish_reason": "length",
+                    "input_tokens": 10,
+                    "output_tokens": 64,
+                    "latency_ms": 5,
+                }
+            return {
+                "text": self._analysis_json(),
+                "model": "test-model",
+                "finish_reason": "stop",
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "latency_ms": 5,
+            }
+
+        try:
+            with mock.patch.object(llm, "chat", side_effect=fake_chat):
+                result = llm.analyze_case(
+                    conn, system_prompt="system", user_prompt="user"
+                )
+        finally:
+            conn.close()
+        self.assertIn("analysis", result)
+        self.assertEqual(budgets[0], None)
+        self.assertEqual(budgets[1], 512)
+
+    def test_case_detail_exposes_llm_analysis(self) -> None:
+        conn = core.connect()
+        self._configure_llm(conn)
+        conn.close()
+
+        def fake_chat(conn_ref, messages, max_tokens=None):  # type: ignore[no-untyped-def]
+            return {
+                "text": self._analysis_json(),
+                "model": "test-model",
+                "finish_reason": "stop",
+                "input_tokens": 100,
+                "output_tokens": 30,
+                "latency_ms": 250,
+            }
+
+        with mock.patch.object(
+            core,
+            "connect",
+            side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
+        ):
+            with mock.patch(
+                "app_bare.investigator._collect_hits",
+                return_value=([self._fake_hit()], 1, {"ndr": {"ok": True, "hits": 1}}),
+            ):
+                with mock.patch.object(llm, "chat", fake_chat):
+                    run_investigation(
+                        core.connect(),
+                        self.case_id,
+                        "trace-llm-5",
+                        "service:investigator",
+                    )
+
+        conn = core.connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM cases WHERE id = ?", (self.case_id,)
+            ).fetchone()
+            detail = api_views.case_detail(conn, row)
+        finally:
+            conn.close()
+        analysis = detail["llm_analysis"]
+        self.assertIsNotNone(analysis)
+        self.assertTrue(analysis["used"])
+        self.assertEqual(analysis["severity"], "high")
+        self.assertEqual(analysis["summary"], "模型认为这是一次真实的横向移动尝试。")
+        self.assertEqual(
+            analysis["recommendation"]["target"], {"type": "other", "value": "WS07"}
+        )

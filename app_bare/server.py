@@ -49,6 +49,8 @@ TOOL_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "006_tool_calls.sql"
 CASE_OPS_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "007_case_ops.sql"
 RETENTION_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "008_retention.sql"
 LLM_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "009_llm.sql"
+STATUS_SIMPLIFY_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "010_status_simplify.sql"
+SYSTEM_SETTINGS_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "011_system_settings.sql"
 POSTGRES_SCHEMA_PATH = BASE_DIR / "db" / "postgres" / "001_init.sql"
 ZERO_HASH = "0" * 64
 MAX_BODY = 2 * 1024 * 1024
@@ -298,6 +300,8 @@ def init_full_db(db_path: Path | str | None = None) -> None:
                 CASE_OPS_SCHEMA_PATH,
                 RETENTION_SCHEMA_PATH,
                 LLM_SCHEMA_PATH,
+                STATUS_SIMPLIFY_SCHEMA_PATH,
+                SYSTEM_SETTINGS_SCHEMA_PATH,
             ):
                 if not schema_path.exists():
                     raise RuntimeError(f"schema not found: {schema_path}")
@@ -931,6 +935,20 @@ class Handler(BaseHTTPRequestHandler):
                     trace_id,
                 )
                 return
+            from . import responder
+
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                responder.propose_from_investigation(
+                    conn, case_id, trace_id, "agent:responder"
+                )
+                conn.execute("COMMIT")
+            except Exception as exc:  # a proposal must never fail the investigation
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                print(f"responder: proposal failed: {exc}", file=sys.stderr)
             self._send(
                 200,
                 {
@@ -1087,6 +1105,20 @@ class Handler(BaseHTTPRequestHandler):
                         trace_id,
                         "service:investigator",
                     )
+                    from . import responder as responder_module
+
+                    try:
+                        auto_conn.execute("BEGIN IMMEDIATE")
+                        responder_module.propose_from_investigation(
+                            auto_conn, case_id, trace_id, "agent:responder"
+                        )
+                        auto_conn.execute("COMMIT")
+                    except Exception as exc:
+                        try:
+                            auto_conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        print(f"responder: auto proposal failed: {exc}", file=sys.stderr)
                 except Exception as exc:
                     try:
                         if not getattr(exc, "audited", False):

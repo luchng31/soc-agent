@@ -52,7 +52,27 @@ _SOURCE_RE = re.compile(r"(?:^|\s)-s\s+(\S+)")
 
 def _mode() -> str:
     value = (os.environ.get("SOC_FIREWALL_MODE") or DEFAULT_MODE).strip().lower()
-    return value if value in _MODES else DEFAULT_MODE
+    if value not in _MODES:
+        value = DEFAULT_MODE
+    try:
+        conn = core.connect()
+        try:
+            row = conn.execute(
+                "SELECT firewall_mode, updated_by FROM system_settings WHERE id = 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return value
+    if row is None:
+        return value
+    try:
+        if not row["updated_by"]:
+            return value
+        stored = str(row["firewall_mode"] or "").strip().lower()
+    except Exception:
+        return value
+    return stored if stored in _MODES else value
 
 
 def _binary() -> str:

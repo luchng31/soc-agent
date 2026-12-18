@@ -50,6 +50,7 @@ SOC_INVESTIGATION_TAINT_MAP  per-source taint, e.g. "ndr=untrusted"   unset (all
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sqlite3
@@ -62,6 +63,7 @@ from typing import Any
 
 from . import cev
 from . import llm as llm_module
+from . import planner as planner_module
 from . import playbooks as playbooks_module
 from .evidence import (
     SOURCE_GROUP_BY_TYPE,
@@ -541,12 +543,53 @@ _LLM_SYSTEM_PROMPT = (
     '{"summary": "<两到四句中文调查结论>", '
     '"claims": [{"text": "<可被证据支撑或反驳的陈述>"}], '
     '"severity": "low|medium|high|critical", '
-    '"recommendation": {"action": "none|block_ip|isolate_host", '
-    '"target": "<受影响实体，action 为 none 时留空>", '
-    '"reason": "<处置理由>"}}\n'
+    '"recommendation": {"action": "none|monitor|block_ip|isolate_host|quarantine_file", '
+    '"target": {"type": "ip|host|user|file|other", "value": "<受影响实体值>"}, '
+    '"reason": "<处置理由，不超过 80 字>"}}\n'
     "summary 必须引用关键证据（源类型、时间、实体）。"
-    "severity 反映当前证据的严重程度。没有把握时 recommendation.action 用 none。"
+    "severity 反映当前证据的严重程度。没有把握时 recommendation.action 用 none、target 用空对象 {}。"
+    "输出保持紧凑：summary 不超过 4 句，claims 不超过 3 条。"
 )
+
+# Recommendation target types the RTA scope check accepts (see rta.IN_SCOPE_TARGET_TYPES).
+_TARGET_TYPE_HINTS = frozenset({"ip", "host", "user", "file", "other"})
+
+
+def _infer_target_type(value: str) -> str:
+    """Best-effort target type for a bare model-supplied target value."""
+
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        pass
+    else:
+        return "ip"
+    return "host" if "." in value and " " not in value else "other"
+
+
+def _normalize_recommendation(recommendation: Any) -> Any:
+    """Keep the recommendation contract stable across model output versions.
+
+    The prompt asks for a structured ``{"type","value"}`` target; older or
+    less literal models return a bare string, which is normalised so the audit
+    record and the operator UI can treat every recommendation the same way.
+    """
+
+    if not isinstance(recommendation, dict):
+        return recommendation
+    normalized = dict(recommendation)
+    target = normalized.get("target")
+    if isinstance(target, str):
+        value = target.strip()
+        if value:
+            entity_type = _infer_target_type(value)
+            normalized["target"] = {
+                "type": entity_type if entity_type in _TARGET_TYPE_HINTS else "other",
+                "value": value,
+            }
+        else:
+            normalized["target"] = {}
+    return normalized
 
 
 def _llm_case_payload(
@@ -674,7 +717,17 @@ def run_investigation(
 
     alerts = [json.loads(row["payload"]) for row in alert_rows]
     observed = [parse_iso(row["observed_at"]) for row in alert_rows]
-    padding = timedelta(minutes=_window_minutes())
+    allowed_sources = _sources()
+    plan = planner_module.plan_investigation(
+        conn,
+        case,
+        alerts,
+        allowed_sources,
+        _window_minutes(),
+        analysis_mode,
+    )
+    sources = plan["sources"]
+    padding = timedelta(minutes=int(plan["window_minutes"]))
     window = {
         "from": _format_ts(min(observed) - padding),
         "to": _format_ts(max(observed) + padding),
@@ -686,10 +739,22 @@ def run_investigation(
         {"type": entities_by_key[key]["type"], "value": entities_by_key[key]["value"]}
         for key in sorted(entities_by_key)
     ]
-    platform_entities = _platform_query_entities(entity_list)
+    focus_keys = {
+        entity_key(item["type"], item["value"])
+        for item in plan.get("focus_entities") or []
+    }
+    if focus_keys:
+        platform_entities = _platform_query_entities(
+            [
+                entity
+                for entity in entity_list
+                if entity_key(entity["type"], entity["value"]) in focus_keys
+            ]
+        )
+    else:
+        platform_entities = _platform_query_entities(entity_list)
 
-    sources = _sources()
-    taint_by_source = _parse_taint_map(sources)
+    taint_by_source = _parse_taint_map(allowed_sources)
     max_per_source = _max_per_source()
     started_payload = {
         "sources": sources,
@@ -697,6 +762,22 @@ def run_investigation(
         "entity_count": len(platform_entities),
         "actor": actor,
     }
+    plan_payload = {
+        "used": plan["used"],
+        "analysis_mode": plan["analysis_mode"],
+        "sources": plan["sources"],
+        "window_minutes": plan["window_minutes"],
+        "focus_entities": plan["focus_entities"],
+        "objective": plan["objective"],
+        "rationale": plan["rationale"],
+        "model": plan.get("model"),
+        "finish_reason": plan.get("finish_reason"),
+        "input_tokens": plan.get("input_tokens"),
+        "output_tokens": plan.get("output_tokens"),
+        "latency_ms": plan.get("latency_ms"),
+    }
+    if plan.get("error"):
+        plan_payload["error"] = plan["error"]
 
     try:
         hits, platform_hits_total, source_status = _collect_hits(
@@ -735,6 +816,14 @@ def run_investigation(
         if current is None:
             raise InvestigationCaseNotFound("case not found")
 
+        append_audit(
+            conn,
+            case_id,
+            trace_id,
+            actor,
+            "investigate.plan",
+            plan_payload,
+        )
         append_audit(
             conn,
             case_id,
@@ -959,19 +1048,24 @@ def run_investigation(
         }
         if llm_analysis is not None:
             analysis_payload = llm_analysis.get("analysis") or {}
+            recommendation = _normalize_recommendation(
+                analysis_payload.get("recommendation")
+            )
             llm_audit.update(
                 {
                     "model": llm_analysis.get("model"),
+                    "finish_reason": llm_analysis.get("finish_reason"),
                     "input_tokens": llm_analysis.get("input_tokens"),
                     "output_tokens": llm_analysis.get("output_tokens"),
                     "latency_ms": llm_analysis.get("latency_ms"),
                     "claims_count": len(analysis_payload.get("claims") or []),
                     "severity": analysis_payload.get("severity"),
-                    "recommendation": analysis_payload.get("recommendation"),
+                    "summary": str(analysis_payload.get("summary") or "")[:2000],
+                    "recommendation": recommendation,
                 }
             )
             policy_grade = playbooks_module.grade_recommendation(
-                matched_playbooks, analysis_payload.get("recommendation")
+                matched_playbooks, recommendation
             )
             if policy_grade:
                 llm_audit["playbook_policy"] = policy_grade

@@ -30,6 +30,7 @@ from . import cev
 from . import db as db_backend
 from . import firewall
 from . import fp_registry
+from . import responder
 from . import server as core
 from .scenario_runner import run_scenario
 
@@ -41,7 +42,15 @@ UUID_RE = r"[0-9a-fA-F-]{36}"
 RESOLUTIONS = {"true_positive", "false_positive", "duplicate", "risk_accepted", "other"}
 PRIORITIES = {"low", "normal", "high", "urgent"}
 RISK_TIERS = {"L0", "L1", "L2", "L3"}
-CLOSE_ALLOWED_STATUSES = {"triaged", "awaiting_approval", "contained", "needs_human"}
+# Canonical stages: new -> investigating -> awaiting_approval -> contained -> closed.
+# Legacy values stay closable until the one-time migration runs on startup.
+CLOSE_ALLOWED_STATUSES = {
+    "investigating",
+    "awaiting_approval",
+    "contained",
+    "triaged",
+    "needs_human",
+}
 SHA256_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
 
 
@@ -471,6 +480,16 @@ class LocalHandler(core.Handler):
             self._start_investigation(trace_id, match.group(1))
             return
 
+        match = re.fullmatch(rf"/v1/cases/({UUID_RE})/agent-propose", path)
+        if match:
+            self._agent_propose(trace_id, match.group(1))
+            return
+
+        match = re.fullmatch(rf"/v1/cases/({UUID_RE})/actions/natural-language", path)
+        if match:
+            self._natural_language_action(trace_id, match.group(1))
+            return
+
         match = re.fullmatch(rf"/v1/cases/({UUID_RE})/actions", path)
         if match:
             self._propose_action(trace_id, match.group(1))
@@ -540,6 +559,8 @@ class LocalHandler(core.Handler):
         return self._read_json()
 
     def _triage_case(self, trace_id: str, case_id: str) -> None:
+        from . import triage as triage_module
+
         try:
             case_id = core.parse_uuid(case_id, "case_id")
             body = self._read_optional_json()
@@ -558,52 +579,31 @@ class LocalHandler(core.Handler):
             return
         conn = core.connect()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = self._require_case(conn, case_id)
-            if row is None:
-                conn.execute("ROLLBACK")
+            try:
+                summary = triage_module.run_triage(
+                    conn, case_id, trace_id, self._actor()
+                )
+            except triage_module.TriageCaseNotFound:
                 self._error(404, "NOT_FOUND", "case not found", trace_id)
                 return
-            if row["status"] != "new":
-                conn.execute("ROLLBACK")
+            except triage_module.TriageConflict as exc:
+                self._error(409, "CONFLICT", str(exc), trace_id)
+                return
+            except triage_module.TriageNoAlerts:
                 self._error(
-                    409,
-                    "CONFLICT",
-                    f"triage not allowed from status {row['status']}",
+                    400,
+                    "VALIDATION_ERROR",
+                    "case has no alerts to triage",
                     trace_id,
                 )
                 return
-            updated = conn.execute(
-                "UPDATE cases SET status = 'triaged', updated_at = ?, "
-                "state_version = state_version + 1 WHERE id = ? AND status = 'new'",
-                (core.now_iso(), case_id),
-            )
-            if updated.rowcount != 1:
-                conn.execute("ROLLBACK")
-                self._error(409, "CONFLICT", "case state changed", trace_id)
-                return
-            core.append_audit(
-                conn,
-                case_id,
-                trace_id,
-                self._actor(),
-                "case.status_changed",
-                {
-                    "from": "new",
-                    "to": "triaged",
-                    "trigger": "triage",
-                    "priority": priority,
-                },
-            )
-            conn.execute("COMMIT")
             new_row = self._require_case(conn, case_id)
-            self._send(202, core.case_dict(conn, new_row), trace_id)
-        except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
+            if new_row is None:
+                self._error(404, "NOT_FOUND", "case not found", trace_id)
+                return
+            payload = core.case_dict(conn, new_row)
+            payload["triage"] = summary
+            self._send(202, payload, trace_id)
         finally:
             conn.close()
 
@@ -635,7 +635,7 @@ class LocalHandler(core.Handler):
                 conn.execute("ROLLBACK")
                 self._error(404, "NOT_FOUND", "case not found", trace_id)
                 return
-            if row["status"] != "triaged":
+            if row["status"] not in {"new", "investigating", "triaged"}:
                 conn.execute("ROLLBACK")
                 self._error(
                     409,
@@ -644,10 +644,16 @@ class LocalHandler(core.Handler):
                     trace_id,
                 )
                 return
+            if row["status"] == "investigating":
+                conn.execute("COMMIT")
+                self._send(202, core.case_dict(conn, row), trace_id)
+                return
+            previous = str(row["status"])
             updated = conn.execute(
                 "UPDATE cases SET status = 'investigating', updated_at = ?, "
-                "state_version = state_version + 1 WHERE id = ? AND status = 'triaged'",
-                (core.now_iso(), case_id),
+                "state_version = state_version + 1 "
+                "WHERE id = ? AND status = ?",
+                (core.now_iso(), case_id, previous),
             )
             if updated.rowcount != 1:
                 conn.execute("ROLLBACK")
@@ -660,7 +666,7 @@ class LocalHandler(core.Handler):
                 self._actor(),
                 "case.status_changed",
                 {
-                    "from": "triaged",
+                    "from": previous,
                     "to": "investigating",
                     "trigger": "investigation",
                     "focus_claim_id": focus_claim_id,
@@ -740,11 +746,131 @@ class LocalHandler(core.Handler):
         conn = core.connect()
         try:
             item = actions.propose_action(conn, case_id, spec, trace_id)
+            status = str(item.get("status") or "")
+            if status == "pending_approval":
+                responder.set_case_status(
+                    conn, case_id, "awaiting_approval", trace_id, self._actor(), "action_proposed"
+                )
+            elif status == "executed":
+                responder.set_case_status(
+                    conn, case_id, "contained", trace_id, self._actor(), "auto_execute"
+                )
+            elif status == "blocked_by_policy":
+                responder.set_case_status(
+                    conn, case_id, "investigating", trace_id, self._actor(), "action_blocked"
+                )
             self._send(201, api_views.action_public(item), trace_id)
         except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
             self._action_error(exc, trace_id)
         finally:
             conn.close()
+
+    def _agent_propose(self, trace_id: str, case_id: str) -> None:
+        """Turn the latest model recommendation into an agent proposal on demand."""
+        try:
+            case_id = core.parse_uuid(case_id, "case_id")
+            body = self._read_optional_json()
+            if not isinstance(body, dict):
+                raise core.ValidationError("request body must be a JSON object")
+            if body:
+                raise core.ValidationError(f"unknown fields: {sorted(body)}")
+        except core.ValidationError as exc:
+            self._error(400, "VALIDATION_ERROR", str(exc), trace_id)
+            return
+
+        conn = core.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._require_case(conn, case_id) is None:
+                conn.execute("ROLLBACK")
+                self._error(404, "NOT_FOUND", "case not found", trace_id)
+                return
+            item = responder.propose_from_investigation(
+                conn, case_id, trace_id, "agent:responder"
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+        if item is None:
+            self._send(200, {"case_id": case_id, "proposed": False}, trace_id)
+        else:
+            self._send(
+                201,
+                {
+                    "case_id": case_id,
+                    "proposed": True,
+                    "action": api_views.action_public(item),
+                },
+                trace_id,
+            )
+
+    def _natural_language_action(self, trace_id: str, case_id: str) -> None:
+        """Turn a natural-language operator instruction into an agent proposal."""
+        from . import llm as llm_module
+
+        try:
+            case_id = core.parse_uuid(case_id, "case_id")
+            body = self._read_json()
+            if not isinstance(body, dict):
+                raise core.ValidationError("request body must be a JSON object")
+            extra = set(body) - {"text"}
+            if extra:
+                raise core.ValidationError(f"unknown fields: {sorted(extra)}")
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+                raise core.ValidationError("text must be 1..2000 characters")
+        except core.ValidationError as exc:
+            self._error(400, "VALIDATION_ERROR", str(exc), trace_id)
+            return
+
+        conn = core.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._require_case(conn, case_id) is None:
+                conn.execute("ROLLBACK")
+                self._error(404, "NOT_FOUND", "case not found", trace_id)
+                return
+            try:
+                item = responder.propose_from_instruction(
+                    conn, case_id, trace_id, text, instructed_by=self._actor()
+                )
+            except responder.InstructionError as exc:
+                conn.execute("ROLLBACK")
+                self._error(422, "UNPROCESSABLE", str(exc), trace_id)
+                return
+            except llm_module.LlmNotConfigured as exc:
+                conn.execute("ROLLBACK")
+                self._error(503, "LLM_NOT_CONFIGURED", str(exc), trace_id)
+                return
+            except llm_module.LlmError as exc:
+                conn.execute("ROLLBACK")
+                self._error(502, "PLATFORM_UNAVAILABLE", str(exc), trace_id)
+                return
+            conn.execute("COMMIT")
+        except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            self._action_error(exc, trace_id)
+            return
+        finally:
+            conn.close()
+        self._send(
+            201,
+            {
+                "case_id": case_id,
+                "proposed": True,
+                "action": api_views.action_public(item),
+            },
+            trace_id,
+        )
 
     def _approve_action(self, trace_id: str, action_id: str) -> None:
         try:
@@ -805,6 +931,15 @@ class LocalHandler(core.Handler):
                 reason=reason,
                 trace_id=trace_id,
             )
+            if decision == "rejected":
+                responder.set_case_status(
+                    conn,
+                    item["case_id"],
+                    "investigating",
+                    trace_id,
+                    approver,
+                    "approval_rejected",
+                )
             # Security invariant (禁止 AI 自动标注): registration rides ONLY on
             # an approver-gated rejection; analyst/agent tokens get 403 upstream.
             fp_verdict_id: str | None = None
@@ -953,6 +1088,15 @@ class LocalHandler(core.Handler):
                     refreshed = actions.get_action(conn, item["action_id"])
                     if refreshed is not None:
                         item = refreshed
+            final_status = str(item.get("status") or "")
+            if final_status == "executed":
+                responder.set_case_status(
+                    conn, item["case_id"], "contained", trace_id, self._actor(), "execute"
+                )
+            elif final_status == "failed":
+                responder.set_case_status(
+                    conn, item["case_id"], "investigating", trace_id, self._actor(), "execute_failed"
+                )
             self._send(200, api_views.action_public(item), trace_id)
         except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
             self._action_error(exc, trace_id)
@@ -1016,6 +1160,10 @@ class LocalHandler(core.Handler):
                         "action.unblocked_failed",
                         payload,
                     )
+            if str(item.get("status") or "") == "rolled_back":
+                responder.set_case_status(
+                    conn, item["case_id"], "investigating", trace_id, self._actor(), "rollback"
+                )
             self._send(200, api_views.action_public(item), trace_id)
         except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
             self._action_error(exc, trace_id)

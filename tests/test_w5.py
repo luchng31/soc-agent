@@ -184,7 +184,7 @@ class W5RtaTest(unittest.TestCase):
         )
         self.assertEqual(executed["status"], "executed")
 
-    def test_l2_same_approver_and_snapshot_mismatch_are_denied(self) -> None:
+    def test_l2_self_approval_allowed_and_snapshot_mismatch_denied(self) -> None:
         self._set_claim_confidence("c1_process_injection", 0.5)
         action = self._propose(
             "c1_process_injection",
@@ -193,16 +193,16 @@ class W5RtaTest(unittest.TestCase):
             {"type": "host", "value": "win10e"},
             requested_by="user:alice",
         )
-        with self.assertRaises(PolicyDenied) as caught:
-            approve_action(
-                self.conn,
-                action["action_id"],
-                approver="user:alice",
-                decision="approved",
-                evidence_snapshot_hash=self.snapshot,
-                trace_id="test:w5",
-            )
-        self.assertEqual(caught.exception.reason, "approver_is_requester")
+        approved = approve_action(
+            self.conn,
+            action["action_id"],
+            approver="user:alice",
+            decision="approved",
+            evidence_snapshot_hash=self.snapshot,
+            trace_id="test:w5",
+        )
+        self.assertEqual(approved["status"], "approved")
+        self.assertEqual(approved["approval"]["approver"], "user:alice")
 
         second = self._propose(
             "c1_process_injection",

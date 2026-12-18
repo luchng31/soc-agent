@@ -226,8 +226,6 @@ def _check_approval(
         return "approval_required"
     if _field(approval, "status") != "approved":
         return "approval_not_approved"
-    if _field(approval, "approver") == _field(action, "requested_by"):
-        return "approver_is_requester"
     if _field(approval, "evidence_snapshot_hash") != _field(
         action, "evidence_snapshot_hash"
     ):

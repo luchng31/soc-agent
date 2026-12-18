@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS llm_config (
   user_agent TEXT NOT NULL DEFAULT 'soc-agent-bare/0.2',
   temperature REAL NOT NULL DEFAULT 0.2
     CHECK (temperature >= 0 AND temperature <= 2),
-  max_tokens INTEGER NOT NULL DEFAULT 1024 CHECK (max_tokens >= 1),
+  max_tokens INTEGER NOT NULL DEFAULT 2048 CHECK (max_tokens >= 1),
   timeout_seconds INTEGER NOT NULL DEFAULT 60
     CHECK (timeout_seconds >= 1 AND timeout_seconds <= 300),
   json_mode INTEGER NOT NULL DEFAULT 1 CHECK (json_mode IN (0, 1)),
