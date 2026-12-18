@@ -172,7 +172,7 @@ def run_agent_triage_job(
                 "agent triage job skipped, case %s is %s", case_id, skipped
             )
             return None
-        client = llm if llm is not None else build_llm(settings)
+        client = llm if llm is not None else build_llm(settings, conn)
         try:
             with open_checkpointer(settings) as checkpointer:
                 result = run_agent_triage(
@@ -229,7 +229,7 @@ def run_agent_case_job(
                 "agent case job skipped, case %s is %s", case_id, skipped
             )
             return None
-        client = llm if llm is not None else build_llm(settings)
+        client = llm if llm is not None else build_llm(settings, conn)
         try:
             with open_checkpointer(settings) as checkpointer:
                 result = run_agent_case(

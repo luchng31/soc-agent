@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 
 from app_bare import llm as llm_module
 
-from ..auth import Identity, require_analyst, require_read
+from ..auth import Identity, require_analyst
 from ..deps import get_db
 from ..errors import ApiError
 
@@ -21,7 +21,7 @@ router = APIRouter(tags=["llm"])
 
 @router.get("/v1/llm/config")
 def get_llm_config(
-    identity: Identity = Depends(require_read),
+    identity: Identity = Depends(require_analyst),
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
     return llm_module.masked_config(llm_module.get_config(conn))

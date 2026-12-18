@@ -38,6 +38,10 @@ class AlertIn(StrictModel):
     taint: str = "untrusted"
 
 
+class NaturalLanguageActionIn(StrictModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class TriageIn(StrictModel):
     priority: Literal["low", "normal", "high", "urgent"] | None = None
 

@@ -181,14 +181,14 @@ class LocalAppApiTest(unittest.TestCase):
         self.assertIn("renderRoute", script)
         self.assertIn("/v1/cases/", script)
         self.assertIn("case-tabs", script)
-        self.assertIn("priorityBadge", script)
+        self.assertIn("severityBadge", script)
 
         status, content_type, styles = self._request_raw("/static/styles.css")
         self.assertEqual(status, 200)
         self.assertIn("text/css", content_type)
         self.assertIn(".workspace-grid", styles)
         self.assertIn(".case-tabs", styles)
-        self.assertIn('.priority[data-priority="p1"]', styles)
+        self.assertIn('.severity[data-severity="high"]', styles)
 
     def test_case_detail_has_state_version_claims_and_actions(self) -> None:
         case = self._case()
@@ -243,6 +243,124 @@ class LocalAppApiTest(unittest.TestCase):
         self.assertEqual(claim["status"], "supported")
         self.assertTrue(claim["evidence_ids"])
         self.assertIn("checks", claim["verifier_notes"])
+
+    def test_agent_propose_endpoint(self) -> None:
+        case = self._case()
+        claim_id = self._claim_id(case, "process injection")
+        status, claim = self._request(
+            "POST", f"/v1/cases/{self.case_id}/claims/{claim_id}/verify"
+        )
+        self.assertEqual(status, 200, claim)
+        self._lower_claim_confidence(claim_id)
+        conn = core.connect()
+        try:
+            core.append_audit(
+                conn,
+                self.case_id,
+                "trace-agent-propose-test",
+                "agent:investigator",
+                "investigate.llm_analysis",
+                {
+                    "ok": True,
+                    "recommendation": {
+                        "action": "isolate_host",
+                        "target": {"type": "host", "value": "win10e"},
+                        "reason": "test recommendation",
+                    },
+                },
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        status, payload = self._request(
+            "POST",
+            f"/v1/cases/{self.case_id}/agent-propose",
+            {},
+            actor="user:analyst",
+        )
+        self.assertEqual(status, 201, payload)
+        self.assertTrue(payload["proposed"])
+        self.assertEqual(payload["action"]["requested_by"], "agent:responder")
+        self.assertEqual(payload["action"]["status"], "pending_approval")
+        self.assertEqual(self._case()["status"], "awaiting_approval")
+
+    def test_agent_propose_without_analysis(self) -> None:
+        status, payload = self._request(
+            "POST",
+            f"/v1/cases/{self.case_id}/agent-propose",
+            {},
+            actor="user:analyst",
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertFalse(payload["proposed"])
+
+    def test_natural_language_action_l2_pending(self) -> None:
+        from unittest import mock
+
+        from app_bare import llm as bare_llm
+
+        case = self._case()
+        claim_id = self._claim_id(case, "process injection")
+        status, claim = self._request(
+            "POST", f"/v1/cases/{self.case_id}/claims/{claim_id}/verify"
+        )
+        self.assertEqual(status, 200, claim)
+        self._lower_claim_confidence(claim_id)
+
+        def fake_chat(conn, messages, *, max_tokens=None):
+            return {
+                "text": json.dumps(
+                    {
+                        "action_type": "isolate_host",
+                        "target_value": "win10e",
+                        "claim_id": claim_id,
+                        "reason": "isolate the compromised host",
+                    }
+                ),
+                "model": "fake-model",
+                "finish_reason": "stop",
+                "input_tokens": 5,
+                "output_tokens": 5,
+                "latency_ms": 1,
+            }
+
+        with mock.patch.object(bare_llm, "chat", fake_chat):
+            status, payload = self._request(
+                "POST",
+                f"/v1/cases/{self.case_id}/actions/natural-language",
+                {"text": "把 win10e 隔离"},
+                actor="user:analyst",
+            )
+        self.assertEqual(status, 201, payload)
+        self.assertTrue(payload["proposed"])
+        self.assertEqual(payload["action"]["requested_by"], "agent:responder")
+        self.assertEqual(payload["action"]["status"], "pending_approval")
+        self.assertEqual(self._case()["status"], "awaiting_approval")
+
+    def test_natural_language_action_invalid_output(self) -> None:
+        from unittest import mock
+
+        from app_bare import llm as bare_llm
+
+        case = self._case()
+        claim_id = self._claim_id(case, "process injection")
+        status, claim = self._request(
+            "POST", f"/v1/cases/{self.case_id}/claims/{claim_id}/verify"
+        )
+        self.assertEqual(status, 200, claim)
+
+        def fake_chat(conn, messages, *, max_tokens=None):
+            return {"text": "not json at all"}
+
+        with mock.patch.object(bare_llm, "chat", fake_chat):
+            status, payload = self._request(
+                "POST",
+                f"/v1/cases/{self.case_id}/actions/natural-language",
+                {"text": "处理一下"},
+                actor="user:analyst",
+            )
+        self.assertEqual(status, 422, payload)
 
     def test_l1_action_execute_and_rollback(self) -> None:
         case = self._case()
@@ -570,7 +688,7 @@ class LocalAppApiTest(unittest.TestCase):
 
         status, triaged = self._request("POST", f"/v1/cases/{case_id}/triage", {})
         self.assertEqual(status, 202, triaged)
-        self.assertEqual(triaged["status"], "triaged")
+        self.assertEqual(triaged["status"], "investigating")
 
         status, again = self._request("POST", f"/v1/cases/{case_id}/triage", {})
         self.assertEqual(status, 409, again)
@@ -585,7 +703,8 @@ class LocalAppApiTest(unittest.TestCase):
         status, repeat = self._request(
             "POST", f"/v1/cases/{case_id}/investigations", {}
         )
-        self.assertEqual(status, 409, repeat)
+        self.assertEqual(status, 202, repeat)
+        self.assertEqual(repeat["status"], "investigating")
 
         status, rejected = self._request(
             "POST", f"/v1/cases/{case_id}/triage", {"priority": "highest"}
@@ -632,35 +751,38 @@ class LocalAppApiTest(unittest.TestCase):
         self.assertEqual(dedup["action_id"], first["action_id"])
 
     def test_close_rejects_disallowed_statuses(self) -> None:
-        for bad_status in ("new", "investigating", "verifying"):
-            fresh_id = self._clone_case(bad_status)
-            status, conflict = self._request(
-                "POST",
-                f"/v1/cases/{fresh_id}/close",
-                {
-                    "resolution": "true_positive",
-                    "reason": f"close from {bad_status}",
-                    "expected_state_version": 1,
-                },
-            )
-            self.assertEqual(status, 409, conflict)
-            self.assertEqual(
-                conflict["error"]["message"],
-                f"close not allowed from status {bad_status}",
-                conflict,
-            )
-
-        allowed_id = self._clone_case("needs_human")
-        status, closed = self._request(
+        fresh_id = self._clone_case("new")
+        status, conflict = self._request(
             "POST",
-            f"/v1/cases/{allowed_id}/close",
+            f"/v1/cases/{fresh_id}/close",
             {
                 "resolution": "true_positive",
-                "reason": "close from needs_human",
+                "reason": "close from new",
                 "expected_state_version": 1,
             },
         )
-        self.assertEqual(status, 200, closed)
+        self.assertEqual(status, 409, conflict)
+        self.assertEqual(conflict["error"]["message"], "close not allowed from status new")
+
+        for allowed_status in (
+            "investigating",
+            "awaiting_approval",
+            "contained",
+            "needs_human",
+            "triaged",
+        ):
+            allowed_id = self._clone_case(allowed_status)
+            status, closed = self._request(
+                "POST",
+                f"/v1/cases/{allowed_id}/close",
+                {
+                    "resolution": "true_positive",
+                    "reason": f"close from {allowed_status}",
+                    "expected_state_version": 1,
+                },
+            )
+            self.assertEqual(status, 200, closed)
+            self.assertEqual(closed["status"], "closed")
 
     def test_actions_frozen_after_close(self) -> None:
         case = self._case()
@@ -676,13 +798,16 @@ class LocalAppApiTest(unittest.TestCase):
         action_id = action["action_id"]
         self.assertEqual(action["status"], "pending_approval")
 
+        status, current = self._request("GET", f"/v1/cases/{self.case_id}")
+        self.assertEqual(status, 200, current)
+        self.assertEqual(current["status"], "awaiting_approval")
         status, closed = self._request(
             "POST",
             f"/v1/cases/{self.case_id}/close",
             {
                 "resolution": "true_positive",
                 "reason": "freeze after close",
-                "expected_state_version": case["state_version"],
+                "expected_state_version": current["state_version"],
             },
         )
         self.assertEqual(status, 200, closed)

@@ -596,7 +596,7 @@ CREATE TABLE IF NOT EXISTS llm_config (
   user_agent text NOT NULL DEFAULT 'soc-agent-bare/0.2',
   temperature double precision NOT NULL DEFAULT 0.2
     CHECK (temperature >= 0 AND temperature <= 2),
-  max_tokens integer NOT NULL DEFAULT 1024 CHECK (max_tokens >= 1),
+  max_tokens integer NOT NULL DEFAULT 2048 CHECK (max_tokens >= 1),
   timeout_seconds integer NOT NULL DEFAULT 60
     CHECK (timeout_seconds >= 1 AND timeout_seconds <= 300),
   json_mode boolean NOT NULL DEFAULT true,
@@ -608,3 +608,19 @@ CREATE TABLE IF NOT EXISTS llm_config (
 );
 
 INSERT INTO llm_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS system_settings (
+  id integer PRIMARY KEY CHECK (id = 1),
+  auto_investigation boolean NOT NULL DEFAULT false,
+  agent_auto_run boolean NOT NULL DEFAULT false,
+  auto_daily_limit integer NOT NULL DEFAULT 0 CHECK (auto_daily_limit >= 0),
+  firewall_mode text NOT NULL DEFAULT 'simulated'
+    CHECK (firewall_mode IN ('simulated', 'dry-run', 'iptables')),
+  retention_enabled boolean NOT NULL DEFAULT false,
+  retention_closed_case_days integer NOT NULL DEFAULT 90 CHECK (retention_closed_case_days >= 0),
+  retention_tool_error_days integer NOT NULL DEFAULT 30 CHECK (retention_tool_error_days >= 0),
+  updated_at timestamptz,
+  updated_by text
+);
+
+INSERT INTO system_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;

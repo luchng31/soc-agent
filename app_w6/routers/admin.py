@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from .. import retention
+from .. import retention, system_settings as sys_settings
 from ..auth import Identity, require_admin
 from ..config import Settings
 from ..deps import get_db, get_services, get_settings
@@ -15,6 +15,32 @@ from ..services import Services
 from ..services.graph import GraphUnavailable
 
 router = APIRouter(tags=["admin"])
+
+
+@router.get("/v1/admin/settings")
+def get_admin_settings(
+    identity: Identity = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
+    conn: Any = Depends(get_db),
+) -> dict[str, Any]:
+    return sys_settings.get_system_settings(conn, settings)
+
+
+@router.post("/v1/admin/settings")
+def save_admin_settings(
+    body: dict[str, Any],
+    identity: Identity = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
+    conn: Any = Depends(get_db),
+) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise ApiError(400, "VALIDATION_ERROR", "request body must be a JSON object")
+    try:
+        return sys_settings.save_system_settings(
+            conn, settings, body, identity.actor_id
+        )
+    except ValueError as exc:
+        raise ApiError(400, "VALIDATION_ERROR", str(exc)) from exc
 
 
 @router.get("/v1/admin/retention/policy")

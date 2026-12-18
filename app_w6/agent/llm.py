@@ -13,7 +13,7 @@ import json
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -244,5 +244,69 @@ class OpenAICompatibleClient:
         )
 
 
-def build_llm(settings: Settings) -> OpenAICompatibleClient:
-    return OpenAICompatibleClient(settings)
+def _db_llm_config(conn: Any) -> dict[str, Any] | None:
+    import sqlite3
+
+    from app_bare import llm as bare_llm
+
+    try:
+        config = bare_llm.get_config(conn)
+    except sqlite3.Error:
+        return None
+    if config.get("enabled") and config.get("api_key") and config.get("model"):
+        return config
+    return None
+
+
+def llm_configured(settings: Settings, conn: Any = None) -> bool:
+    """True when either env settings or the saved DB config can serve calls."""
+
+    return bool(settings.llm_api_key) or (
+        conn is not None and _db_llm_config(conn) is not None
+    )
+
+
+def build_llm(settings: Settings, conn: Any = None) -> OpenAICompatibleClient:
+    """Build the agent LLM client.
+
+    Environment settings win.  When no env API key is set and a DB
+    connection is given, fall back to the operator's saved ``llm_config``
+    row (the same config the deterministic investigator uses) so the
+    agent graph works without duplicating credentials into env vars.
+    """
+
+    if settings.llm_api_key or conn is None:
+        return OpenAICompatibleClient(settings)
+    from app_bare import llm as bare_llm
+
+    config = _db_llm_config(conn)
+    if config is None:
+        return OpenAICompatibleClient(settings)
+    merged = replace(
+        settings,
+        llm_api_key=str(config["api_key"]),
+        llm_base_url=str(config["base_url"] or settings.llm_base_url),
+        llm_model=str(config["model"]),
+        llm_temperature=float(config["temperature"]),
+        llm_timeout=float(config["timeout_seconds"]),
+        llm_max_tokens=min(65536, max(int(config["max_tokens"]), 8192)),
+        llm_json_mode=bool(config["json_mode"]),
+    )
+
+    def _bare_chat(
+        messages: list[dict[str, str]], _json_mode: bool
+    ) -> tuple[str, dict[str, Any]]:
+        try:
+            result = bare_llm.chat(conn, messages, max_tokens=merged.llm_max_tokens)
+        except bare_llm.LlmNotConfigured as exc:
+            raise LlmNotConfigured(str(exc)) from exc
+        except bare_llm.LlmError as exc:
+            raise LlmError(str(exc)) from exc
+        return str(result["text"]), {
+            "model": result["model"],
+            "finish_reason": result["finish_reason"],
+            "input_tokens": result["input_tokens"],
+            "output_tokens": result["output_tokens"],
+        }
+
+    return OpenAICompatibleClient(merged, chat=_bare_chat)

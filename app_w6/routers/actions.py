@@ -37,6 +37,7 @@ from ..schemas import (
     ActionExecuteIn,
     ActionProposeIn,
     ActionRollbackIn,
+    NaturalLanguageActionIn,
 )
 from ..services import Services
 from ..services import opa
@@ -126,6 +127,54 @@ def _opa_guard(
             ) from exc
         logger.warning("OPA unavailable for %s action: %s", risk_tier, exc)
         return None
+
+
+@router.post("/v1/cases/{case_id}/actions/natural-language", status_code=201)
+def propose_natural_language_action(
+    case_id: str,
+    payload: NaturalLanguageActionIn,
+    identity: Identity = Depends(require_analyst),
+    trace_id: str = Depends(trace_id_dependency),
+    services: Services = Depends(get_services),
+    conn: Any = Depends(get_db),
+) -> dict[str, Any]:
+    case_id = _parse_uuid(case_id, "case_id")
+    from app_bare import llm as bare_llm
+    from app_bare import responder as responder_module
+
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT id FROM cases WHERE id = ?", (case_id,)).fetchone() is None:
+            conn.execute("ROLLBACK")
+            raise ApiError(404, "NOT_FOUND", "case not found")
+        try:
+            item = responder_module.propose_from_instruction(
+                conn, case_id, trace_id, payload.text, instructed_by=identity.actor_id
+            )
+        except responder_module.InstructionError as exc:
+            conn.execute("ROLLBACK")
+            raise ApiError(422, "UNPROCESSABLE", str(exc)) from exc
+        except bare_llm.LlmNotConfigured as exc:
+            conn.execute("ROLLBACK")
+            raise ApiError(503, "LLM_NOT_CONFIGURED", str(exc)) from exc
+        except bare_llm.LlmError as exc:
+            conn.execute("ROLLBACK")
+            raise ApiError(502, "PLATFORM_UNAVAILABLE", str(exc)) from exc
+        conn.execute("COMMIT")
+    except ApiError:
+        raise
+    except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        _raise_action_error(exc)
+    sync_case_safe(services, conn, case_id)
+    return {
+        "case_id": case_id,
+        "proposed": True,
+        "action": api_views.action_public(item),
+    }
 
 
 @router.post("/v1/cases/{case_id}/actions", status_code=201)

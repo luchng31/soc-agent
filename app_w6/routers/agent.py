@@ -20,6 +20,7 @@ from ..config import Settings
 from ..deps import get_db, get_services, get_settings
 from ..deps import trace_id as trace_id_dependency
 from ..errors import ApiError
+from ..agent.llm import llm_configured
 from ..jobs import run_agent_case_job, run_agent_triage_job
 from ..services import Services
 from ..services.queue import QueueUnavailable
@@ -56,8 +57,12 @@ def start_agent_triage(
             "CONFLICT",
             f"agent triage not allowed from status {row['status']}",
         )
-    if not settings.llm_api_key:
-        raise ApiError(503, "LLM_NOT_CONFIGURED", "SOC_LLM_API_KEY is not set")
+    if not llm_configured(settings, conn):
+        raise ApiError(
+            503,
+            "LLM_NOT_CONFIGURED",
+            "LLM is not configured (set SOC_LLM_API_KEY or save an enabled model config)",
+        )
 
     llm = getattr(request.app.state, "llm", None)
     if services.queue.enabled:
@@ -118,8 +123,12 @@ def start_agent_case(
             "CONFLICT",
             f"agent run not allowed from status {status}",
         )
-    if not settings.llm_api_key:
-        raise ApiError(503, "LLM_NOT_CONFIGURED", "SOC_LLM_API_KEY is not set")
+    if not llm_configured(settings, conn):
+        raise ApiError(
+            503,
+            "LLM_NOT_CONFIGURED",
+            "LLM is not configured (set SOC_LLM_API_KEY or save an enabled model config)",
+        )
 
     llm = getattr(request.app.state, "llm", None)
     if services.queue.enabled:

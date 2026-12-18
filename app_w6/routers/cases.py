@@ -39,7 +39,8 @@ from ..deps import (
 )
 from ..errors import ApiError
 from .. import scenarios
-from ..jobs import run_investigation_job, sync_case_safe
+from ..jobs import run_agent_case_job, run_investigation_job, sync_case_safe
+from ..system_settings import get_system_settings
 from ..schemas import (
     AlertIn,
     CaseUpdateIn,
@@ -231,7 +232,50 @@ def ingest_alert(
         raise
 
     sync_case_safe(services, conn, case_id)
-    if settings.auto_investigation and settings.loghub_url:
+    runtime = get_system_settings(conn, settings)
+    auto_limit = int(runtime.get("auto_daily_limit") or 0)
+    within_limit = True
+    if auto_limit > 0:
+        today = timestamp[:10]
+        count_row = conn.execute(
+            "SELECT COUNT(*) AS n FROM cases WHERE substr(created_at, 1, 10) = ?",
+            (today,),
+        ).fetchone()
+        within_limit = int(count_row["n"]) <= auto_limit
+    if runtime.get("agent_auto_run") and within_limit:
+        if services.queue.enabled:
+            try:
+                services.queue.enqueue(
+                    case_id,
+                    trace_id,
+                    "service:investigator",
+                    kind="agent",
+                    node="case",
+                )
+            except QueueUnavailable as exc:
+                logger.warning(
+                    "agent queue unavailable, falling back to in-process job: %s", exc
+                )
+                background_tasks.add_task(
+                    run_agent_case_job,
+                    settings,
+                    services,
+                    case_id,
+                    trace_id,
+                    "service:investigator",
+                    None,
+                )
+        else:
+            background_tasks.add_task(
+                run_agent_case_job,
+                settings,
+                services,
+                case_id,
+                trace_id,
+                "service:investigator",
+                None,
+            )
+    elif runtime.get("auto_investigation") and settings.loghub_url:
         _schedule_investigation(
             settings,
             services,
@@ -624,11 +668,60 @@ def investigate_case(
         raise ApiError(
             502, "PLATFORM_UNAVAILABLE", f"platform unreachable: {exc.detail}"
         ) from exc
+    from app_bare import responder as responder_module
+
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        responder_module.propose_from_investigation(
+            conn, case_id, trace_id, "agent:responder"
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        logger.exception("responder proposal failed for %s", case_id)
     sync_case_safe(services, conn, case_id)
     return {
         "case_id": case_id,
         "trace_id": trace_id,
         "investigation": summary,
+    }
+
+
+@router.post("/v1/cases/{case_id}/agent-propose")
+def agent_propose_case(
+    case_id: str,
+    identity: Identity = Depends(require_triage),
+    trace_id: str = Depends(trace_id_dependency),
+    services: Services = Depends(get_services),
+    conn: Any = Depends(get_db),
+) -> dict[str, Any]:
+    case_id = _parse_uuid(case_id, "case_id")
+    _case_row(conn, case_id)
+    from app_bare import responder as responder_module
+
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        item = responder_module.propose_from_investigation(
+            conn, case_id, trace_id, "agent:responder"
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        logger.exception("agent proposal failed for %s", case_id)
+        raise ApiError(500, "AGENT_PROPOSE_FAILED", "agent proposal failed")
+    sync_case_safe(services, conn, case_id)
+    if item is None:
+        return {"case_id": case_id, "proposed": False}
+    return {
+        "case_id": case_id,
+        "proposed": True,
+        "action": api_views.action_public(item),
     }
 
 
