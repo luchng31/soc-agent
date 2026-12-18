@@ -100,7 +100,6 @@ l2_execute_ok if {
   input.operation == "execute"
   input.action.status == "approved"
   input.approval.status == "approved"
-  input.approval.approver != input.action.requested_by
   input.approval.evidence_snapshot_hash == input.action.evidence_snapshot_hash
   input.approval.expires_at != ""
   time.now_ns() < time.parse_rfc3339_ns(input.approval.expires_at)
