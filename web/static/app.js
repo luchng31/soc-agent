@@ -24,13 +24,13 @@ let approvalActionMap = new Map();
 let toastTimer = null;
 
 const STATUS_LABELS = {
-  new: "新告警",
-  triaged: "已分诊",
+  new: "待处理",
+  triaged: "调查中",
   investigating: "调查中",
-  verifying: "验证中",
+  verifying: "调查中",
   awaiting_approval: "等待审批",
-  executing: "执行中",
-  contained: "已遏制",
+  executing: "已处置",
+  contained: "已处置",
   closed: "已关闭",
   needs_human: "需人工",
   proposed: "已提议",
@@ -48,14 +48,10 @@ const STATUS_LABELS = {
 
 const STATUS_OPTIONS = [
   "new",
-  "triaged",
   "investigating",
-  "verifying",
   "awaiting_approval",
-  "executing",
   "contained",
   "closed",
-  "needs_human",
 ];
 
 const SEVERITY_OPTIONS = ["critical", "high", "medium", "low"];
@@ -119,6 +115,7 @@ const ACTION_TYPE_LABELS = {
   remove_file: "删除文件",
 };
 const ACTOR_LABELS = {
+  "agent:responder": "Agent（处置）",
   "service:worker": "系统服务",
   "user:admin": "当前用户（管理员）",
   "user:analyst": "当前用户（分析员）",
@@ -250,6 +247,7 @@ function buildCustomSelect(select) {
   select.after(trigger);
   field.appendChild(listbox);
   select.classList.add("visually-hidden-select");
+  select.setAttribute("aria-hidden", "true");
   select.tabIndex = -1;
   syncFromSelect();
 
@@ -516,16 +514,6 @@ function priorityInfo(severity) {
   return PRIORITY[severity] || PRIORITY.low;
 }
 
-function priorityBadge(severity) {
-  const info = priorityInfo(severity);
-  return `<span class="priority" data-priority="${info.key}">${esc(SEVERITY_LABELS[severity] || info.badge || severity || "—")}</span>`;
-}
-
-function riskRank(tier) {
-  const index = RISK_OPTIONS.indexOf(String(tier || ""));
-  return index < 0 ? 0 : index;
-}
-
 function attentionRank(status) {
   if (status === "needs_human") return 0;
   if (status === "awaiting_approval") return 1;
@@ -569,6 +557,7 @@ function caseNextStep(caseData, actions) {
   if (unresolved) return `${unresolved} 条判断待复核`;
   if (caseData.status === "needs_human") return "需人工结论";
   if (caseData.status === "awaiting_approval") return "等待审批";
+  if (caseData.status === "contained") return "已处置，待关闭";
   return statusLabel(caseData.status);
 }
 
@@ -605,16 +594,6 @@ function formatDate(value) {
   }).format(date);
 }
 
-function shortHash(value, length = 16) {
-  const text = String(value || "");
-  return text.length > length ? `${text.slice(0, length)}…` : text;
-}
-
-function shortId(value) {
-  const text = String(value || "");
-  return text.length > 12 ? `${text.slice(0, 8)}…` : text;
-}
-
 function emptyState(message) {
   return `<div class="empty">${esc(message)}</div>`;
 }
@@ -626,24 +605,6 @@ function options(values, selected, labels = null) {
       return `<option value="${esc(value)}"${value === selected ? " selected" : ""}>${esc(label)}</option>`;
     })
     .join("");
-}
-
-function parseObject(text, field, allowEmpty = false) {
-  const trimmed = String(text || "").trim();
-  if (!trimmed) {
-    if (allowEmpty) return null;
-    return {};
-  }
-  let value;
-  try {
-    value = JSON.parse(trimmed);
-  } catch (error) {
-    throw new Error(`${field} 不是合法 JSON: ${error.message}`);
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${field} 必须是 JSON 对象`);
-  }
-  return value;
 }
 
 function setBusy(button, label = "处理中…") {
@@ -677,7 +638,8 @@ function parseRoute() {
   }
   if (parts[0] === "approvals") return { name: "approvals" };
   if (parts[0] === "audit") return { name: "audit", caseId: parts[1] || "" };
-  if (parts[0] === "llm") return { name: "llm" };
+  if (parts[0] === "llm") return { name: "settings", section: "llm" };
+  if (parts[0] === "settings") return { name: "settings", section: parts[1] || "" };
   if (parts[0] === "playbooks") return { name: "playbooks" };
   return { name: "dashboard" };
 }
@@ -694,7 +656,8 @@ function updateNav(route) {
     cases: "案件队列",
     approvals: "审批台",
     audit: "审计与报告",
-    llm: "模型配置",
+    settings: "系统设置",
+    llm: "系统设置",
     playbooks: "规则编排",
   };
   let title = titles[active] || "工作台";
@@ -720,8 +683,8 @@ function renderRoute() {
     renderApprovalsView();
   } else if (route.name === "audit") {
     renderAuditView(route.caseId);
-  } else if (route.name === "llm") {
-    renderLlmConfigView();
+  } else if (route.name === "settings") {
+    renderSettingsView(route.section || "");
   } else if (route.name === "playbooks") {
     renderPlaybooksView();
   } else {
@@ -842,6 +805,29 @@ function stopEnvMetricsPolling() {
 /* Case queue                                                          */
 /* ------------------------------------------------------------------ */
 
+function caseFilterQuery() {
+  const query = new URLSearchParams();
+  if (caseFilters.status) query.set("status", caseFilters.status);
+  if (caseFilters.severity) query.set("severity", caseFilters.severity);
+  if (caseFilters.scenario_id) query.set("scenario_id", caseFilters.scenario_id);
+  query.set("limit", caseFilters.limit || "100");
+  return query;
+}
+
+async function applyCaseFilters() {
+  const token = viewToken;
+  const query = caseFilterQuery();
+  try {
+    const data = await api(`/v1/cases?${query.toString()}`);
+    if (token !== viewToken) return;
+    renderCaseResults(Array.isArray(data.items) ? data.items : []);
+  } catch (error) {
+    if (token !== viewToken) return;
+    $("#case-results").innerHTML = emptyState("案件加载失败，请检查服务状态后重试。");
+    showError(error);
+  }
+}
+
 async function renderCasesView(routeStatus = "") {
   const token = ++viewToken;
   if (routeStatus && STATUS_OPTIONS.includes(routeStatus)) {
@@ -884,7 +870,6 @@ async function renderCasesView(routeStatus = "") {
             ${["20", "50", "100"].map((value) => `<option value="${value}"${value === filters.limit ? " selected" : ""}>${value}</option>`).join("")}
           </select>
         </div>
-        <button type="submit" class="primary">应用</button>
         <button type="button" class="ghost" id="clear-filters">清空</button>
       </form>
       <div id="case-summary"></div>
@@ -895,25 +880,51 @@ async function renderCasesView(routeStatus = "") {
   enhanceSelects(app);
 
   const form = $("#case-filters");
+  const readFilters = () => {
+    caseFilters.status = String($("#filter-status")?.value || "");
+    caseFilters.severity = String($("#filter-severity")?.value || "");
+    caseFilters.scenario_id = String($("#filter-scenario")?.value || "").trim();
+    caseFilters.limit = String($("#filter-limit")?.value || "100");
+  };
+  const onFilterChange = (event) => {
+    if (event?.target?.dataset?.syncing === "1") return;
+    readFilters();
+    applyCaseFilters();
+  };
+  $all("select", form).forEach((select) => select.addEventListener("change", onFilterChange));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const data = new FormData(form);
-    caseFilters.status = String(data.get("status") || "");
-    caseFilters.severity = String(data.get("severity") || "");
-    caseFilters.scenario_id = String(data.get("scenario_id") || "").trim();
-    caseFilters.limit = String(data.get("limit") || "100");
-    renderCasesView();
+    onFilterChange();
   });
   $("#clear-filters").addEventListener("click", () => {
     caseFilters.status = "";
     caseFilters.severity = "";
     caseFilters.scenario_id = "";
     caseFilters.limit = "100";
-    renderCasesView();
+    const values = {
+      "filter-status": "",
+      "filter-severity": "",
+      "filter-scenario": "",
+      "filter-limit": "100",
+    };
+    for (const [id, value] of Object.entries(values)) {
+      const select = $(`#${id}`);
+      if (!select) continue;
+      select.dataset.syncing = "1";
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      delete select.dataset.syncing;
+    }
+    applyCaseFilters();
   });
   $("#refresh-cases").addEventListener("click", () => renderCasesView());
 
   const scenarioSelect = $("#filter-scenario");
+  const syncScenarioSelect = () => {
+    scenarioSelect.dataset.syncing = "1";
+    scenarioSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    delete scenarioSelect.dataset.syncing;
+  };
   if (scenarioSelect) {
     api("/v1/cases?limit=100")
       .then((data) => {
@@ -941,31 +952,16 @@ async function renderCasesView(routeStatus = "") {
         if (![...scenarioSelect.options].some((o) => o.value === current)) {
           scenarioSelect.value = "";
         }
-        scenarioSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        syncScenarioSelect();
       })
       .catch(() => {
         if (token !== viewToken) return;
         scenarioSelect.innerHTML = '<option value="">全部场景</option>';
-        scenarioSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        syncScenarioSelect();
       });
   }
 
-  const query = new URLSearchParams();
-  if (filters.status) query.set("status", filters.status);
-  if (filters.severity) query.set("severity", filters.severity);
-  if (filters.scenario_id) query.set("scenario_id", filters.scenario_id);
-  query.set("limit", filters.limit || "100");
-
-  try {
-    const data = await api(`/v1/cases?${query.toString()}`);
-    if (token !== viewToken) return;
-    const items = Array.isArray(data.items) ? data.items : [];
-    renderCaseResults(items);
-  } catch (error) {
-    if (token !== viewToken) return;
-    $("#case-results").innerHTML = emptyState("案件加载失败，请检查服务状态后重试。");
-    showError(error);
-  }
+  await applyCaseFilters();
 }
 
 function renderCaseResults(items) {
@@ -1007,10 +1003,9 @@ function renderCaseResults(items) {
         <table class="data-table">
           <thead>
             <tr>
-              <th>案件</th>
-              <th>紧急度</th>
-              <th>状态</th>
               <th>严重度</th>
+              <th>案件</th>
+              <th>状态</th>
               <th>证据 / 告警</th>
               <th>场景</th>
               <th>更新时间</th>
@@ -1026,15 +1021,13 @@ function renderCaseResults(items) {
 }
 
 function caseRow(item) {
-  const info = priorityInfo(item.severity);
   return `
-    <tr data-priority="${info.key}">
+    <tr>
+      <td>${severityBadge(item.severity)}</td>
       <td>
         <a class="case-link" href="#/cases/${encodePath(item.case_id)}">${esc(item.title || "未命名案件")}</a>
       </td>
-      <td>${priorityBadge(item.severity)}</td>
       <td>${statusBadge(item.status)}</td>
-      <td>${severityBadge(item.severity)}</td>
       <td class="num">${Number(item.evidence_count || 0)} / ${Number(item.alert_count || 0)}</td>
       <td>${esc(scenarioLabel(item.scenario_id))}</td>
       <td class="num" title="${esc(item.updated_at || "")}">${formatTime(item.updated_at)}</td>
@@ -1182,43 +1175,18 @@ function buildAiSnapshot(caseData, report, graph) {
   const insufficient = claims.filter((c) => c.status === "insufficient");
   const stages = buildAttackStages(evidence, claims, hosts);
   const covered = stages.filter((s) => s.rows.length).length;
-  const avg = supported.length ? Math.round(supported.reduce((n, c) => n + Number(c.confidence || 0), 0) / supported.length * 100) : 0;
-  const alerCount = Number(caseData.alert_count || evidence.length || 0);
-  const reasons = [];
-  if (covered >= 3) reasons.push(`同一事件覆盖 ${covered} 个攻击阶段，执行、持久化与影响面相互印证。`);
-  if (supported.length) reasons.push(`${supported.length} 条关键判断由 EDR 证据支持，判断平均置信度 ${avg}%。`);
-  if (hosts.length > 1) reasons.push(`影响范围跨 ${hosts.length} 台主机，不能按单点告警处理。`);
-  if (insufficient.length) reasons.push(`${insufficient.length} 条判断仍为证据不足，影响边界需要人工确认。`);
-  if (refuted.length) reasons.push(`${refuted.length} 条扩大化假设已被反证，AI 结论已收窄。`);
-  const headline = covered >= 3 ? "已还原多阶段攻击链，建议立即人工复核" : "发现可疑活动，建议补充证据后处置";
-  let recommendation = "继续补充证据，达到已支持后再提议处置。";
-  if (caseData.status === "closed") recommendation = "保留证据快照与审计链，作为复盘样本。";
-  else if (caseData.status === "awaiting_approval") recommendation = "动作等待人工审批；批准后按回滚计划执行。";
-  else if (supported.length >= 2 && hosts.length) recommendation = `优先隔离 ${hosts[0]}（需人工审批），核查计划任务与自启动项；暂不执行不可逆动作。`;
-  const steps = [
-    ["告警归并", `${alerCount} 条告警 → 1 个案件`, "去重与聚合"],
-    ["实体提取", `${hosts.length} 主机 · ${users.length} 账号 · ${ips.length} IP`, "资产与身份关联"],
-    ["假设生成", `${claims.length} 条判断`, "观察 / 推断 / 影响"],
-    ["证据验证", `${supported.length} 已支持 · ${refuted.length} 已反驳 · ${insufficient.length} 证据不足`, "CEV 证据约束"],
-    ["处置建议", caseData.status === "awaiting_approval" ? "等待审批" : "人工复核", "保留回滚路径"],
-  ];
-  return { claims, evidence, hosts, users, ips, domains, files, processes, stages, covered, supported, refuted, insufficient, avg, headline, reasons: reasons.slice(0, 4), recommendation, steps };
-}
-
-function aiBriefHtml(s) {
-  return `<section class="ai-brief">
-    <div class="panel-head"><div><h2>为什么这个告警需要处理</h2></div><span class="ai-confidence">置信 ${s.avg}%</span></div>
-    <p class="ai-headline">${esc(s.headline)}</p>
-    <div class="ai-reason-list">${s.reasons.map((r) => `<div class="ai-reason"><p>${esc(r)}</p></div>`).join("")}</div>
-    <div class="ai-recommendation"><strong>建议动作</strong><p>${esc(s.recommendation)}</p></div>
-  </section>`;
-}
-
-function analysisChainHtml(s) {
-  return `<section class="analysis-panel">
-    <div class="panel-head"><div><h2>AgentSOC 分析链路</h2></div><span class="analysis-status">5 / 5 完成</span></div>
-    <ol class="analysis-steps">${s.steps.map((x, i) => `<li class="analysis-step"><span class="analysis-index">${String(i + 1).padStart(2, "0")}</span><div class="analysis-body"><div class="analysis-title-row"><strong>${esc(x[0])}</strong><span class="analysis-method">${esc(x[2])}</span></div><p>${esc(x[1])}</p></div><b class="analysis-state">${i === 4 ? "复核" : "完成"}</b></li>`).join("")}</ol>
-  </section>`;
+  const model = caseData.llm_analysis || null;
+  const modelUsed = Boolean(model && model.used);
+  const triage = caseData.triage || null;
+  const triageUsed = Boolean(triage && triage.used);
+  const triageHeadline = triageUsed && triage.rationale
+    ? String(triage.rationale).split(/[。.!?]\s*/)[0].slice(0, 120)
+    : "";
+  const modelHeadline = modelUsed && model.summary
+    ? String(model.summary).split(/[。.!?]\s*/)[0].slice(0, 120)
+    : "";
+  const headline = triageHeadline || modelHeadline || (covered >= 3 ? "已还原多阶段攻击链，建议立即人工复核" : "发现可疑活动，建议补充证据后处置");
+  return { claims, evidence, hosts, users, ips, domains, files, processes, stages, covered, supported, refuted, insufficient, headline };
 }
 
 function attackStageIcon(key) {
@@ -1309,6 +1277,75 @@ function entityMapHtml(s) {
   return `<section class="entity-map"><div class="surface-head"><div><h2>关键实体</h2></div><span class="meta">已折叠为 3 组</span></div><div class="entity-grid">${groups.map(({ label, items, kind }, index) => `<div class="entity-group"><h3>${label}<span>${items.length} 项</span></h3><div class="entity-chips">${items.slice(0, 6).map((v) => `<span class="entity-chip" data-kind="${kind}" title="${esc(v)}">${esc(v)}</span>`).join("")}${items.length > 6 ? `<button type="button" class="entity-more" data-entity-group="${index}" title="点击查看该组全部 ${items.length} 项" aria-label="查看${label}全部 ${items.length} 项">+${items.length - 6}</button>` : ""}</div></div>`).join("")}</div></section>`;
 }
 
+function triagePanelHtml(caseData) {
+  const triage = caseData && caseData.triage;
+  if (!triage) return "";
+  if (!triage.used) {
+    return `<section class="surface triage-panel" aria-label="分诊研判">
+      <div class="surface-head"><div><h2>分诊研判</h2><p class="small muted">分析模式 ${esc(triage.analysis_mode || "auto")}</p></div><span class="badge" data-status="new">模型未启用</span></div>
+      <p class="small">模型分诊未执行，案件按确定性流程进入已分诊状态。${triage.error ? `原因：<span class="mono">${esc(triage.error)}</span>` : ""}</p>
+    </section>`;
+  }
+  const priority = triage.priority || "—";
+  const hypotheses = Array.isArray(triage.hypotheses) ? triage.hypotheses : [];
+  const tools = Array.isArray(triage.recommended_tools) ? triage.recommended_tools : [];
+  const usage = [];
+  if (triage.model) usage.push(triage.model);
+  if (triage.latency_ms != null) usage.push(`${triage.latency_ms} ms`);
+  return `<section class="surface triage-panel" aria-label="分诊研判">
+    <div class="surface-head">
+      <div><h2>分诊研判</h2><p class="small muted">${esc(usage.join(" · ") || "模型分诊")}</p></div>
+      <div class="analysis-badges"><span class="badge" data-status="supported">${esc(priority)}</span>${severityBadge(triage.severity)}</div>
+    </div>
+    ${triage.rationale ? `<p class="model-analysis-summary">${esc(triage.rationale)}</p>` : ""}
+    ${hypotheses.length ? `<div class="triage-hypotheses">${hypotheses.map((hypothesis) => `<div class="triage-hypothesis"><span class="mono">${esc(CLAIM_TYPE_LABELS[hypothesis.claim_type] || hypothesis.claim_type || "假设")}</span><p>${esc(hypothesis.text || "")}</p></div>`).join("")}</div>` : ""}
+    ${tools.length ? `<p class="small muted">建议只读工具：${tools.map((tool) => `<span class="mono">${esc(tool)}</span>`).join(" · ")}</p>` : ""}
+  </section>`;
+}
+
+function modelAnalysisHtml(caseData) {
+  const analysis = caseData && caseData.llm_analysis;
+  if (!analysis) return "";
+  const recommendation = analysis.recommendation || {};
+  const rawTarget = recommendation.target;
+  let targetText = "";
+  if (rawTarget && typeof rawTarget === "object") {
+    const type = TARGET_TYPE_LABELS[rawTarget.type] || rawTarget.type || "实体";
+    targetText = rawTarget.value ? `${type} ${rawTarget.value}` : "";
+  } else if (rawTarget) {
+    targetText = String(rawTarget);
+  }
+  const usage = [];
+  if (analysis.model) usage.push(analysis.model);
+  if (analysis.latency_ms != null) usage.push(`${analysis.latency_ms} ms`);
+  if (analysis.input_tokens != null) usage.push(`入 ${analysis.input_tokens} tok`);
+  if (analysis.output_tokens != null) usage.push(`出 ${analysis.output_tokens} tok`);
+  const policy = analysis.playbook_policy;
+  const policyBadge = policy
+    ? `<span class="badge" data-status="${policy === "on_policy" ? "supported" : "insufficient"}">${policy === "on_policy" ? "符合技能包策略" : "偏离技能包策略"}</span>`
+    : "";
+  if (!analysis.used) {
+    return `<section class="surface model-analysis" aria-label="模型分析">
+      <div class="surface-head"><div><h2>模型分析</h2><p class="small muted">分析模式 ${esc(analysis.analysis_mode || "auto")}</p></div><span class="badge" data-status="insufficient">已降级</span></div>
+      <p class="small">模型分析未完成，已回退到确定性证据流程。${analysis.error ? `原因：<span class="mono">${esc(analysis.error)}</span>` : ""}</p>
+    </section>`;
+  }
+  const summary = analysis.summary
+    || (Array.isArray(caseData.claims) ? caseData.claims.filter((claim) => claim.claim_type === "hypothesis").map((claim) => claim.text).pop() : "")
+    || "";
+  const recommendationLine = recommendation.action
+    ? `<div class="model-analysis-rec"><span class="mono">${esc(ACTION_TYPE_LABELS[recommendation.action] || recommendation.action)}</span>${targetText ? ` → <span class="mono">${esc(targetText)}</span>` : ""}${recommendation.reason ? `<p class="small muted">${esc(recommendation.reason)}</p>` : ""}</div>`
+    : "";
+  return `<section class="surface model-analysis" aria-label="模型分析">
+    <div class="surface-head">
+      <div><h2>模型分析</h2><p class="small muted">${esc(usage.join(" · ") || "模型结论")}</p></div>
+      <div class="model-analysis-badges">${severityBadge(analysis.severity)}${policyBadge}</div>
+    </div>
+    ${summary ? `<p class="model-analysis-summary">${esc(summary)}</p>` : ""}
+    ${recommendationLine}
+  </section>`;
+}
+
 function investigationHtml(caseData, report, graph, s) {
   const claims = s.claims;
   const evidence = s.evidence;
@@ -1316,8 +1353,11 @@ function investigationHtml(caseData, report, graph, s) {
   const edges = Array.isArray(graph.edges) ? graph.edges : [];
   return `<div class="view-body">
     ${attackPathHtml(s)}
-    <div class="triage-grid">${aiBriefHtml(s)}${analysisChainHtml(s)}</div>
+    ${triagePanelHtml(caseData)}
+    ${modelAnalysisHtml(caseData)}
+
     ${entityMapHtml(s)}
+    ${agentPanelHtml(caseData)}
     <section class="surface">
       <div class="split-grid"><div class="split-col"><div class="surface-head"><h2>判断</h2><span class="meta">${claims.length} 条</span></div>${claims.length ? claims.map(claimCard).join("") : emptyState("该案件还没有判断结论。")}</div><div class="split-col"><div class="surface-head"><h2>证据</h2><span class="meta">${evidence.length} 条</span></div>${evidence.length ? evidence.map(evidenceCard).join("") : emptyState("该案件还没有证据。")}</div></div>
     </section>
@@ -1325,71 +1365,159 @@ function investigationHtml(caseData, report, graph, s) {
   </div>`;
 }
 
+const AGENT_NODE_LABELS = {
+  triage: "分诊",
+  planner: "规划",
+  investigator: "调查",
+  verifier: "复核",
+  responder: "处置",
+};
+
+function agentPanelHtml(caseData) {
+  const status = caseData.status || "";
+  const canTriage = status === "new";
+  const canRun = ["new", "triaged", "investigating", "verifying"].includes(status);
+  return `<section class="surface agent-panel">
+    <div class="surface-head">
+      <h2>多智能体运行</h2>
+      <span class="meta">LangGraph · 分诊→规划→调查→复核→处置</span>
+    </div>
+    <div class="agent-actions">
+      <button type="button" data-agent-triage ${canTriage ? "" : "disabled"}>运行分诊图</button>
+      <button type="button" class="primary" data-agent-run ${canRun ? "" : "disabled"}>运行全流程图</button>
+      <button type="button" data-agent-refresh>刷新运行记录</button>
+      <span class="small muted" id="agent-status-hint">运行在后台执行，完成后自动刷新（节点状态/令牌消耗见下方）。</span>
+    </div>
+    <div id="agent-runs">${emptyState("加载中…")}</div>
+  </section>`;
+}
+
+function agentRunsHtml(items) {
+  if (!items.length) return emptyState("该案件尚无多智能体运行记录。点击上方按钮启动。");
+  const rows = items
+    .map((item) => {
+      const label = AGENT_NODE_LABELS[item.agent] || item.agent || item.node || "节点";
+      const stateLabel = item.status === "completed" ? "已完成" : item.status === "failed" ? "失败" : item.status;
+      const output = item.output && typeof item.output === "object" ? item.output : null;
+      const brief = output
+        ? [
+            output.rationale ? `理由：${String(output.rationale).slice(0, 80)}` : "",
+            output.objective ? `目标：${String(output.objective).slice(0, 80)}` : "",
+            output.action ? `动作：${output.action}` : "",
+            output.summary ? String(output.summary).slice(0, 80) : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "";
+      const detail = output
+        ? `<details><summary class="small">查看节点输出</summary><pre class="event-payload">${esc(JSON.stringify(output, null, 2))}</pre></details>`
+        : "";
+      return `<tr>
+        <td><strong>${esc(label)}</strong> <span class="small muted">${esc(item.agent || "")}</span></td>
+        <td>${esc(stateLabel)}${item.error ? `<div class="small error-text">${esc(String(item.error).slice(0, 160))}</div>` : ""}</td>
+        <td class="mono">${esc(item.model || "—")}</td>
+        <td class="num">${item.input_tokens ?? 0} / ${item.output_tokens ?? 0}</td>
+        <td class="num">${item.latency_ms ? `${item.latency_ms}ms` : "—"}</td>
+        <td>${brief ? `<span class="small muted">${esc(brief)}</span>` : ""}${detail}</td>
+        <td class="num" title="${esc(item.started_at || "")}">${formatTime(item.started_at)}</td>
+      </tr>`;
+    })
+    .join("");
+  return `<div class="table-wrap"><table class="data-table agent-runs-table">
+    <thead><tr><th>节点</th><th>状态</th><th>模型</th><th>Tokens 入/出</th><th>耗时</th><th>输出摘要</th><th>开始时间</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>`;
+}
+
+async function loadAgentRuns(caseId) {
+  const box = $("#agent-runs");
+  if (!box) return;
+  try {
+    const data = await api(`/v1/cases/${encodePath(caseId)}/agent/runs`);
+    box.innerHTML = agentRunsHtml(Array.isArray(data.items) ? data.items : []);
+  } catch (error) {
+    box.innerHTML = emptyState(`运行记录加载失败：${error.message || "未知错误"}`);
+  }
+}
+
+let agentPollTimer = null;
+function pollAgentRuns(caseId, token) {
+  if (agentPollTimer) clearInterval(agentPollTimer);
+  let ticks = 0;
+  agentPollTimer = setInterval(async () => {
+    ticks += 1;
+    if (token !== viewToken || ticks > 40) {
+      clearInterval(agentPollTimer);
+      agentPollTimer = null;
+      return;
+    }
+    await loadAgentRuns(caseId);
+    if (token !== viewToken) {
+      clearInterval(agentPollTimer);
+      agentPollTimer = null;
+    }
+  }, 4000);
+}
+
 function responseHtml(caseData, report, graph) {
   const claims = Array.isArray(caseData.claims) ? caseData.claims : [];
   const actions = Array.isArray(caseData.actions) ? caseData.actions : [];
-  const pending = actions.filter((action) => action.status === "pending_approval");
+  const pending = actions.filter((action) => action.status === "pending_approval").length;
   const closed = caseData.status === "closed";
   return `
-    <div class="view-body">
-      ${pending.length ? pendingCallout(pending.length) : ""}
-      <div class="response-layout">
-        <div class="response-col">
-          ${actionsPanel(actions, caseData)}
-          ${closed ? "" : proposePanel(caseData, claims, graph)}
-        </div>
-        <div class="response-col">
-          ${decisionPanel(caseData, claims)}
-          ${closed ? closedPanel(caseData) : closePanel(caseData)}
-        </div>
+    <div class="view-body response-view">
+      <div class="response-row response-context">
+        ${decisionPanel(claims, pending)}
+      </div>
+      <div class="response-row response-main${closed ? " is-closed" : ""}">
+        ${actionsPanel(actions, caseData)}
+        ${closed ? "" : proposePanel(caseData, claims, graph, actions)}
+      </div>
+      <div class="response-row response-terminal">
+        ${closed ? closedPanel(caseData) : closePanel(caseData)}
       </div>
     </div>
   `;
 }
 
-function pendingCallout(count) {
-  return `
-    <section class="pending-callout" role="status" aria-label="待审批动作">
-      <div>
-        <strong>${count} 个动作等待审批</strong>
-        <span class="hint">批准后才能执行；审批人必须与申请人不同。</span>
-      </div>
-      <a class="button-link" href="#/approvals">前往审批台</a>
-    </section>
-  `;
-}
-
 function actionsPanel(actions, caseData) {
   const pending = actions.filter((action) => action.status === "pending_approval").length;
+  const order = ["pending_approval", "approved", "executed", "failed", "rolled_back", "rejected", "blocked_by_policy", "proposed"];
+  const rank = (status) => {
+    const found = order.indexOf(status);
+    return found === -1 ? order.length : found;
+  };
+  const sorted = actions
+    .map((action, index) => ({ action, index }))
+    .sort((a, b) => rank(a.action.status) - rank(b.action.status) || a.index - b.index)
+    .map(({ action }) => action);
   return `
-    <section class="surface">
+    <section class="surface actions-panel">
       <div class="surface-head">
         <h2>动作队列</h2>
         <span class="meta">${actions.length} 个${pending ? ` · ${pending} 待审批` : ""}</span>
       </div>
-      ${actions.length ? actions.map((action) => actionCard(action, caseData)).join("") : emptyState("该案件还没有动作。")}
+      <div class="action-list">${sorted.length ? sorted.map((action) => actionCard(action, caseData)).join("") : emptyState("该案件还没有动作。")}</div>
     </section>
   `;
 }
 
-function decisionPanel(caseData, claims) {
+function decisionPanel(claims, pending) {
   const counts = { supported: 0, refuted: 0, insufficient: 0 };
   for (const claim of claims) {
     if (Object.prototype.hasOwnProperty.call(counts, claim.status)) counts[claim.status] += 1;
   }
   return `
-    <section class="surface">
-      <div class="surface-head">
-        <h2>决策上下文</h2>
-        <span class="meta">快照</span>
-      </div>
+    <section class="surface decision-strip" aria-label="决策上下文">
       <div class="decision-metrics">
         <div class="metric"><span>已支持</span><strong class="ok">${counts.supported}</strong></div>
         <div class="metric"><span>已反驳</span><strong class="alert">${counts.refuted}</strong></div>
         <div class="metric"><span>证据不足</span><strong class="warn">${counts.insufficient}</strong></div>
       </div>
-      <p class="small muted">已绑定证据快照</p>
-      <p class="small muted">当前共 ${claims.length} 条判断；只有状态为已支持的判断可作为动作依据。</p>
+      <div class="decision-notes">
+        <p class="small muted">当前 ${claims.length} 条判断；仅状态为已支持的判断可作为动作依据。</p>
+        ${pending ? `<p class="small decision-pending" role="status"><strong>${pending} 个动作等待审批</strong> · 批准后方可执行，申请人可自批自执行 · <a href="#/approvals">前往审批台</a></p>` : ""}
+      </div>
     </section>
   `;
 }
@@ -1483,104 +1611,116 @@ function actionCard(action, caseData) {
   `;
 }
 
-function proposePanel(caseData, claims, graph) {
+function proposePanel(caseData, claims, graph, actions) {
   const supported = claims.filter((claim) => claim.status === "supported");
-  const claimOptions = supported.length
-    ? supported
-        .map((claim, index) => {
-          const confidence = Math.round(Number(claim.confidence || 0) * 100);
-          return `<option value="${esc(claim.claim_id)}"${index === 0 ? " selected" : ""}>${esc(claim.text.slice(0, 70))} · ${confidence}%</option>`;
-        })
-        .join("")
-    : '<option value="">没有状态为已支持的判断</option>';
-  const nodes = Array.isArray(graph && graph.nodes) ? graph.nodes : [];
-  const entities = nodes.filter((node) => node.type === "entity");
-  const seen = new Set();
-  const targetValues = [];
-  for (const node of entities) {
-    const props = node.properties || {};
-    const type = props.type || "other";
-    const value = props.value || node.label;
-    const key = `${type}:${value}`;
-    if (value && !seen.has(key)) {
-      seen.add(key);
-      targetValues.push(`<option value="${esc(value)}">${esc(TARGET_TYPE_LABELS[type] || type)}</option>`);
-    }
+  const analysis = caseData.llm_analysis || null;
+  const recommendation = (analysis && analysis.recommendation) || {};
+  const recommendedAction = String(recommendation.action || "").trim();
+  const initialAction = recommendedAction || "isolate_host";
+  const initial = ACTION_PRESETS[initialAction] || ACTION_PRESETS.isolate_host;
+  const rawTarget = recommendation.target;
+  const initialTargetValue = rawTarget && typeof rawTarget === "object"
+    ? String(rawTarget.value || "")
+    : String(rawTarget || "");
+  const initialTargetType = rawTarget && typeof rawTarget === "object" && TARGET_TYPES.includes(rawTarget.type)
+    ? rawTarget.type
+    : initial.target;
+  const recPreset = ACTION_PRESETS[recommendedAction];
+  const agentAction = (actions || []).find(
+    (action) =>
+      String(action.requested_by || "").startsWith("agent:") &&
+      ["pending_approval", "approved", "executed"].includes(action.status),
+  );
+  let agentCard;
+  if (agentAction) {
+    const target = agentAction.target || {};
+    agentCard = `
+      <div class="agent-propose-card">
+        <p class="small">
+          <strong>Agent 已提议处置</strong>：${esc(ACTION_TYPE_LABELS[agentAction.action_type] || agentAction.action_type)}
+          <span class="mono">${esc(TARGET_TYPE_LABELS[target.type] || target.type || "?")}:${esc(target.value || "?")}</span>
+          ${riskBadge(agentAction.risk_tier)} ${statusBadge(agentAction.status)}
+        </p>
+        <p class="small muted">
+          申请人 Agent（处置） · 依据已支持判断生成，等待审批或已执行，不再重复提议。
+          ${agentAction.status === "pending_approval" ? `<a href="#/approvals">前往审批台批准并执行</a>` : ""}
+        </p>
+      </div>`;
+  } else if (
+    analysis && analysis.used && recommendedAction && recommendedAction !== "none" &&
+    recPreset && initialTargetValue && supported.length
+  ) {
+    agentCard = `
+      <div class="agent-propose-card">
+        <p class="small">
+          <strong>Agent 建议处置</strong>：${esc(ACTION_TYPE_LABELS[recommendedAction] || recommendedAction)}
+          <span class="mono">${esc(TARGET_TYPE_LABELS[initialTargetType] || initialTargetType)}:${esc(initialTargetValue)}</span>
+          ${riskBadge(recPreset.risk)}
+        </p>
+        ${recommendation.reason ? `<p class="small">${esc(recommendation.reason)}</p>` : ""}
+        <p class="small muted">依据已支持判断：${esc(String(supported[0].text || "").slice(0, 120))}</p>
+        <div class="button-row">
+          <button type="button" class="primary" id="agent-propose-btn">采用 agent 提议</button>
+          <span class="small muted">提议后按风险分流：可逆动作自动执行，受控动作进入审批台</span>
+        </div>
+      </div>`;
+  } else {
+    let reason;
+    if (!analysis) reason = "尚未完成模型调查，agent 暂无提议。请先在调查视图完成调查。";
+    else if (!analysis.used) reason = "模型研判未成功，agent 暂无提议。";
+    else if (recommendedAction === "none") {
+      reason = `agent 建议不采取处置动作${recommendation.reason ? `：${esc(recommendation.reason)}` : ""}`;
+    } else if (!supported.length) reason = "没有状态为已支持的判断，agent 无法提议动作。";
+    else reason = "agent 建议不完整（缺少动作类型或目标），暂无法提议。";
+    agentCard = `<p class="notice">${reason}</p>`;
   }
-  const initial = ACTION_PRESETS.isolate_host;
   return `
     <section class="surface">
       <div class="surface-head">
-        <h2>提议动作</h2>
-        <span class="meta">仅已支持的判断 · 中风险需审批 / 高风险策略阻断</span>
+        <h2>处置提议</h2>
+        <span class="meta">agent 提议 · 人工审批</span>
       </div>
+      ${agentCard}
+      <details class="manual-propose">
+        <summary class="small muted">人工指令（自然语言）</summary>
       ${supported.length ? "" : `
         <p class="notice">
           当前没有状态为已支持的判断，无法提议动作。请先在
           <a href="#/cases/${encodePath(caseData.case_id)}">调查视图</a>完成判断验证。
         </p>
       `}
-      <form id="propose-form">
+      <form id="nl-propose-form">
         <fieldset class="form-grid"${supported.length ? "" : " disabled"}>
           <div class="field wide">
-            <label for="propose-claim">依据判断（仅已支持）</label>
-            <select id="propose-claim" data-custom name="claim_id" required>${claimOptions}</select>
-          </div>
-          <div class="field">
-            <label for="propose-action-type">动作类型</label>
-            <input id="propose-action-type" name="action_type" list="action-type-options" value="isolate_host" required maxlength="128" spellcheck="false" autocomplete="off">
-            <datalist id="action-type-options">${ACTION_TYPES.map((value) => `<option value="${value}"></option>`).join("")}</datalist>
-            <span class="small muted" id="propose-action-type-label">当前：${esc(ACTION_TYPE_LABELS.isolate_host || "隔离主机")}</span>
-          </div>
-          <div class="field">
-            <label for="propose-risk">风险级别</label>
-            <select id="propose-risk" data-custom name="risk_tier" data-auto="1">${RISK_OPTIONS.map((value) => `<option value="${value}"${value === initial.risk ? " selected" : ""}>${RISK_LABELS[value] || value}</option>`).join("")}</select>
-            <span class="field-hint" id="risk-hint">预设 ${RISK_LABELS[initial.risk] || initial.risk} / ${TARGET_TYPE_LABELS[initial.target] || initial.target}；手动选择的更高风险会保留。</span>
-          </div>
-          <div class="field">
-            <label for="propose-target-type">目标类型</label>
-            <select id="propose-target-type" data-custom name="target_type">${TARGET_TYPES.map((value) => `<option value="${value}"${value === initial.target ? " selected" : ""}>${TARGET_TYPE_LABELS[value] || value}</option>`).join("")}</select>
-          </div>
-          <div class="field">
-            <label for="propose-target-value">目标值</label>
-            <input id="propose-target-value" name="target_value" list="target-value-options" required maxlength="512" placeholder="主机 / 用户 / IP">
-            <datalist id="target-value-options">${targetValues.join("")}</datalist>
-          </div>
-          <div class="field wide">
-            <label for="propose-params">参数 JSON（随动作类型预置，可编辑）</label>
-            <textarea id="propose-params" name="params" spellcheck="false">${esc(JSON.stringify(initial.params || {}, null, 2))}</textarea>
-          </div>
-          <div class="field wide">
-            <label for="propose-rollback">回滚计划 JSON（策略必需，可编辑）</label>
-            <textarea id="propose-rollback" name="rollback_plan" required spellcheck="false">${esc(JSON.stringify(initial.rollback || { action: "restore_previous_state" }, null, 2))}</textarea>
+            <label for="nl-instruction">指令</label>
+            <textarea id="nl-instruction" name="text" required maxlength="2000" placeholder="例如：把 workstation-77 隔离，阻止横向移动"></textarea>
+            <span class="field-hint">agent 解析指令并生成提议，依据已支持的判断；可逆动作自动执行，受控动作进入审批台。</span>
           </div>
           <div class="form-actions wide">
-            <button type="submit" class="primary">提议动作</button>
+            <button type="submit" class="primary">交给 agent 执行</button>
           </div>
         </fieldset>
       </form>
+      </details>
     </section>
   `;
 }
 
 function closePanel(caseData) {
   return `
-    <section class="surface">
-      <div class="surface-head">
-        <h2>关闭案件</h2>
-      </div>
-      <form class="form-grid" id="close-case-form">
+    <section class="surface close-bar" aria-label="关闭案件">
+      <form id="close-case-form">
         <div class="field">
           <label for="close-resolution">结论</label>
           <select id="close-resolution" data-custom name="resolution" required>
             ${RESOLUTION_OPTIONS.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}
           </select>
         </div>
-        <div class="field wide">
+        <div class="field">
           <label for="close-reason">关闭原因</label>
           <textarea id="close-reason" name="reason" required maxlength="4000"></textarea>
         </div>
-        <div class="form-actions wide">
+        <div class="form-actions">
           <button type="submit" class="danger">关闭案件</button>
         </div>
       </form>
@@ -1590,13 +1730,10 @@ function closePanel(caseData) {
 
 function closedPanel(caseData) {
   return `
-    <section class="surface">
-      <div class="surface-head">
-        <h2>案件已关闭</h2>
-        ${statusBadge(caseData.status)}
-      </div>
-      <p class="small">结论：<span class="mono">${esc(RESOLUTION_LABELS[caseData.resolution] || caseData.resolution || "—")}</span></p>
-      <p class="small">关闭时间：${formatDate(caseData.closed_at)}</p>
+    <section class="surface close-bar is-closed" aria-label="案件已关闭">
+      ${statusBadge(caseData.status)}
+      <span class="small">结论：<span class="mono">${esc(RESOLUTION_LABELS[caseData.resolution] || caseData.resolution || "—")}</span></span>
+      <span class="small">关闭时间：${formatDate(caseData.closed_at)}</span>
     </section>
   `;
 }
@@ -1704,6 +1841,44 @@ function renderGraph(graph) {
 function wireWorkspace(caseData, report, graph, token, mode) {
   const refresh = $("[data-refresh-workspace]");
   if (refresh) refresh.addEventListener("click", () => renderWorkspaceView(caseData.case_id, mode));
+
+  const agentTriageBtn = $("[data-agent-triage]");
+  if (agentTriageBtn) {
+    agentTriageBtn.addEventListener("click", async () => {
+      const done = setBusy(agentTriageBtn, "启动分诊图…");
+      try {
+        await api(`/v1/cases/${encodePath(caseData.case_id)}/agent/triage`, { method: "POST", body: {} });
+        toast("多智能体分诊已启动，后台运行中");
+        pollAgentRuns(caseData.case_id, token);
+        setTimeout(() => { if (token === viewToken) renderWorkspaceView(caseData.case_id, mode); }, 5000);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+  const agentRunBtn = $("[data-agent-run]");
+  if (agentRunBtn) {
+    agentRunBtn.addEventListener("click", async () => {
+      const done = setBusy(agentRunBtn, "启动全流程图…");
+      try {
+        await api(`/v1/cases/${encodePath(caseData.case_id)}/agent/run`, { method: "POST", body: {} });
+        toast("多智能体全流程已启动，后台运行中");
+        pollAgentRuns(caseData.case_id, token);
+        setTimeout(() => { if (token === viewToken) renderWorkspaceView(caseData.case_id, mode); }, 8000);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+  const agentRefreshBtn = $("[data-agent-refresh]");
+  if (agentRefreshBtn) {
+    agentRefreshBtn.addEventListener("click", () => loadAgentRuns(caseData.case_id));
+  }
+  if ($("#agent-runs")) loadAgentRuns(caseData.case_id);
 
   const triageButton = $("[data-triage-case]");
   if (triageButton) {
@@ -1847,103 +2022,54 @@ function wireWorkspace(caseData, report, graph, token, mode) {
     });
   }
 
-  const actionTypeInput = $("#propose-action-type");
-  const actionTypeLabel = $("#propose-action-type-label");
-  const riskSelect = $("#propose-risk");
-  const targetTypeSelect = $("#propose-target-type");
-  const riskHint = $("#risk-hint");
-  const paramsField = $("#propose-params");
-  const rollbackField = $("#propose-rollback");
-  let presetTouched = false;
-  const markPresetTouched = () => { presetTouched = true; };
-  if (paramsField) paramsField.addEventListener("input", markPresetTouched);
-  if (rollbackField) rollbackField.addEventListener("input", markPresetTouched);
-  if (actionTypeInput && riskSelect && targetTypeSelect) {
-    const applyPreset = () => {
-      const value = actionTypeInput.value.trim();
-      if (actionTypeLabel) actionTypeLabel.textContent = `当前：${ACTION_TYPE_LABELS[value] || value || "未选择"}`;
-      const preset = ACTION_PRESETS[value];
-      if (!preset) {
-        if (riskHint) riskHint.textContent = "自定义动作类型，未匹配预设。";
-        return;
-      }
-      targetTypeSelect.value = preset.target;
-      targetTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      if (paramsField && !presetTouched) {
-        paramsField.value = JSON.stringify(preset.params || {}, null, 2);
-      }
-      if (rollbackField && !presetTouched) {
-        rollbackField.value = JSON.stringify(preset.rollback || { action: "restore_previous_state" }, null, 2);
-      }
-      const auto = riskSelect.dataset.auto === "1";
-      if (auto || riskRank(riskSelect.value) < riskRank(preset.risk)) {
-        riskSelect.value = preset.risk;
-        riskSelect.dispatchEvent(new Event("change", { bubbles: true }));
-        riskSelect.dataset.auto = "1";
-        if (riskHint) riskHint.textContent = `预设 ${RISK_LABELS[preset.risk] || preset.risk} / ${preset.target}；手动选择的更高风险会保留。`;
-      } else if (riskHint) {
-        riskHint.textContent = `已保留更高风险级别 ${RISK_LABELS[riskSelect.value] || riskSelect.value}，未自动下调。`;
-      }
-    };
-    actionTypeInput.addEventListener("input", applyPreset);
-    actionTypeInput.addEventListener("change", applyPreset);
-    riskSelect.addEventListener("change", () => {
-      riskSelect.dataset.auto = "0";
-      if (riskHint) riskHint.textContent = "手动选择风险级别；切换动作类型时保留更高等级。";
-    });
-  }
-
-  const targetValue = $("#propose-target-value");
-  const targetType = targetTypeSelect;
-  if (targetValue && targetType) {
-    targetValue.addEventListener("change", () => {
-      const match = (graph.nodes || []).find(
-        (node) =>
-          node.type === "entity" &&
-          (node.properties || {}).value === targetValue.value.trim(),
-      );
-      const inferred = match && (match.properties || {}).type;
-      if (inferred && TARGET_TYPES.includes(inferred)) targetType.value = inferred;
-    });
-  }
-
-  const proposeForm = $("#propose-form");
-  if (proposeForm) {
-    proposeForm.addEventListener("submit", async (event) => {
+  const nlForm = $("#nl-propose-form");
+  if (nlForm) {
+    nlForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const data = new FormData(proposeForm);
-      const button = proposeForm.querySelector("button[type=submit]");
-      const done = setBusy(button, "提议中…");
+      const data = new FormData(nlForm);
+      const text = String(data.get("text") || "").trim();
+      if (!text) return;
+      const button = nlForm.querySelector("button[type=submit]");
+      const done = setBusy(button, "agent 解析中…");
       try {
-        const body = {
-          claim_id: String(data.get("claim_id") || ""),
-          action_type: String(data.get("action_type") || "").trim(),
-          risk_tier: String(data.get("risk_tier") || ""),
-          target: {
-            type: String(data.get("target_type") || "").trim(),
-            value: String(data.get("target_value") || "").trim(),
-          },
-          params: parseObject(data.get("params"), "params"),
-          rollback_plan: parseObject(data.get("rollback_plan"), "rollback_plan", true),
-        };
-        if (!body.claim_id) throw new Error("请选择依据判断");
-        if (!body.target.value) throw new Error("目标值不能为空");
-        const result = await api(`/v1/cases/${encodePath(caseData.case_id)}/actions`, {
+        const result = await api(`/v1/cases/${encodePath(caseData.case_id)}/actions/natural-language`, {
           method: "POST",
-          headers: { "Idempotency-Key": newIdempotencyKey("propose") },
-          body,
+          headers: { "Idempotency-Key": newIdempotencyKey("nl-propose") },
+          body: { text },
         });
-        const autoContained =
-          result.status === "executed" &&
-          result.approval &&
-          String(result.approval.approver || "").startsWith("policy:");
-        const warning =
-          result.status === "blocked_by_policy"
-            ? "动作被策略阻断"
-            : autoContained
-              ? "高置信度：已自动批准并执行"
-              : `动作 ${statusLabel(result.status)}`;
-        toast(warning, result.status === "blocked_by_policy" ? "error" : "success");
+        const action = result.action || {};
+        const label = ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作";
+        if (action.status === "blocked_by_policy") {
+          toast("动作被策略阻断", "error");
+        } else if (action.status === "executed") {
+          toast(`${label} 已由 agent 执行`);
+        } else {
+          toast(`agent 已提议${label}（${statusLabel(action.status) || "已提议"}）`);
+        }
+        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+
+  const agentProposeBtn = $("#agent-propose-btn");
+  if (agentProposeBtn) {
+    agentProposeBtn.addEventListener("click", async () => {
+      const done = setBusy(agentProposeBtn, "提交 agent 提议…");
+      try {
+        const result = await api(`/v1/cases/${encodePath(caseData.case_id)}/agent-propose`, {
+          method: "POST",
+          headers: { "Idempotency-Key": newIdempotencyKey("agent-propose") },
+          body: {},
+        });
+        if (result.proposed) {
+          toast(`agent 动作已提议（${statusLabel(result.action && result.action.status) || "已提议"}）`);
+        } else {
+          toast("agent 未生成提议，详见案件时间线", "error");
+        }
         if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
       } catch (error) {
         showError(error);
@@ -2517,40 +2643,169 @@ function wirePlaybookLibrary() {
 
 let llmConfigCache = null;
 
-async function renderLlmConfigView() {
+async function renderSettingsView(section = "") {
   const token = ++viewToken;
-  app.innerHTML = `<p class="loading">正在加载模型配置...</p>`;
+  app.innerHTML = `<p class="loading">正在加载系统设置...</p>`;
+  const role = (currentIdentity && currentIdentity.role) || "";
+  const isAdmin = role === "admin";
+  const canLlm = role === "analyst" || role === "admin";
+  let active = section || "";
+  if (active !== "runtime" && active !== "llm") {
+    active = isAdmin ? "runtime" : canLlm ? "llm" : "";
+  }
+  if (!active) {
+    app.innerHTML = emptyState("当前角色无系统设置权限。");
+    return;
+  }
+  if (active === "runtime" && !isAdmin) active = "llm";
+  if (active === "llm" && !canLlm) active = isAdmin ? "runtime" : "";
+  if (!active) {
+    app.innerHTML = emptyState("当前角色无系统设置权限。");
+    return;
+  }
   try {
-    const config = await api("/v1/llm/config");
+    const loads = [];
+    let config = null;
+    let runtime = null;
+    if (active === "llm") {
+      loads.push(api("/v1/llm/config").then((value) => { config = value; }));
+    } else {
+      loads.push(api("/v1/admin/settings").then((value) => { runtime = value; }));
+    }
+    await Promise.all(loads);
     if (token !== viewToken) return;
-    llmConfigCache = config;
-    app.innerHTML = llmConfigHtml(config);
-    wireLlmConfig();
+    if (config) llmConfigCache = config;
+    app.innerHTML = settingsHtml(config, runtime, active, { isAdmin, canLlm });
+    if (active === "runtime") wireSettings();
+    if (active === "llm") wireLlmConfig();
   } catch (error) {
     if (token !== viewToken) return;
-    app.innerHTML = emptyState("模型配置加载失败。");
+    app.innerHTML = emptyState("系统设置加载失败。");
     showError(error);
   }
 }
 
-function llmConfigHtml(config) {
+function settingsRuntimeHtml(runtime) {
+  const running = (value) => (value ? "checked" : "");
+  return `<section class="surface">
+    <div class="surface-head">
+      <h2>运行开关</h2>
+      <span class="meta">即时生效</span>
+    </div>
+    <form id="runtime-settings-form" class="auth-form">
+      <label class="field field-inline">
+        <input type="checkbox" name="auto_investigation" ${running(runtime.auto_investigation)}>
+        <span>告警自动调查（需已配置日志查询地址）</span>
+      </label>
+      <label class="field field-inline">
+        <input type="checkbox" name="agent_auto_run" ${running(runtime.agent_auto_run)}>
+        <span>告警自动运行多智能体全流程图</span>
+      </label>
+      <div class="llm-grid-2">
+        <label class="field">
+          <span>自动运行每日上限（0=不限）</span>
+          <input type="number" name="auto_daily_limit" min="0" max="3650" step="1" value="${esc(String(runtime.auto_daily_limit ?? 0))}">
+        </label>
+        <label class="field">
+          <span>防火墙执行模式</span>
+          <select name="firewall_mode">
+            <option value="simulated" ${runtime.firewall_mode === "simulated" ? "selected" : ""}>simulated（仅记录）</option>
+            <option value="dry-run" ${runtime.firewall_mode === "dry-run" ? "selected" : ""}>dry-run（生成命令不执行）</option>
+            <option value="iptables" ${runtime.firewall_mode === "iptables" ? "selected" : ""}>iptables（真实封禁，需主机权限）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>已关闭案件保留天数</span>
+          <input type="number" name="retention_closed_case_days" min="0" max="3650" step="1" value="${esc(String(runtime.retention_closed_case_days ?? 90))}">
+        </label>
+        <label class="field">
+          <span>工具错误日志保留天数</span>
+          <input type="number" name="retention_tool_error_days" min="0" max="3650" step="1" value="${esc(String(runtime.retention_tool_error_days ?? 30))}">
+        </label>
+      </div>
+      <label class="field field-inline">
+        <input type="checkbox" name="retention_enabled" ${running(runtime.retention_enabled)}>
+        <span>启用数据保留清理</span>
+      </label>
+      <div class="form-actions">
+        <button type="submit" class="primary">保存运行开关</button>
+      </div>
+    </form>
+    <div id="runtime-settings-result" class="llm-test-result" hidden></div>
+    <p class="small muted">防火墙选 iptables 时本进程需 root/NET_ADMIN；当前部署位要在流量路径上才有效。</p>
+  </section>`;
+}
+
+function settingsHtml(config, runtime, section, perms) {
+  const { isAdmin, canLlm } = perms;
+  const tabs = [];
+  if (isAdmin) tabs.push(`<a href="#/settings/runtime"${section === "runtime" ? ' class="active"' : ""}>运行开关</a>`);
+  if (canLlm) tabs.push(`<a href="#/settings/llm"${section === "llm" ? ' class="active"' : ""}>模型配置</a>`);
+  const body = section === "llm" ? llmConfigSectionHtml(config) : settingsRuntimeHtml(runtime);
+  return `
+    <section class="page">
+      <div class="page-head">
+        <div>
+          <h1>系统设置</h1>
+          <p>运行开关与模型接入参数分开管理，保存后即时生效。</p>
+        </div>
+      </div>
+      <nav class="case-tabs settings-tabs" aria-label="系统设置分类">
+        ${tabs.join("")}
+      </nav>
+      <div class="approvals-stack">
+        ${body}
+      </div>
+    </section>
+  `;
+}
+
+function wireSettings() {
+  const form = document.getElementById("runtime-settings-form");
+  if (!form) return;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const payload = {
+      auto_investigation: data.get("auto_investigation") === "on",
+      agent_auto_run: data.get("agent_auto_run") === "on",
+      auto_daily_limit: Number(data.get("auto_daily_limit") || 0),
+      firewall_mode: String(data.get("firewall_mode") || "simulated"),
+      retention_enabled: data.get("retention_enabled") === "on",
+      retention_closed_case_days: Number(data.get("retention_closed_case_days") || 90),
+      retention_tool_error_days: Number(data.get("retention_tool_error_days") || 30),
+    };
+    const button = form.querySelector("button[type=submit]");
+    const done = setBusy(button, "保存中…");
+    try {
+      await api("/v1/admin/settings", { method: "POST", body: payload });
+      showSettingsResult("运行开关已保存，即时生效。", true);
+    } catch (error) {
+      showSettingsResult(`保存失败：${error.message || "未知错误"}`, false);
+    } finally {
+      done();
+    }
+  });
+}
+
+function showSettingsResult(message, ok) {
+  const box = document.getElementById("runtime-settings-result");
+  if (!box) return;
+  box.hidden = false;
+  box.textContent = message;
+  box.classList.toggle("ok", ok === true);
+  box.classList.toggle("bad", ok === false);
+}
+
+function llmConfigSectionHtml(config) {
   const keyHint = config.api_key_set
     ? `已保存 ${esc(config.api_key || "***")}`
     : "尚未配置";
   const mode = config.analysis_mode || "auto";
   return `
-    <section class="page">
-      <div class="page-head">
-        <div>
-          <h1>模型配置</h1>
-          <p>配置 OpenAI 兼容的大模型 API（opencode 免费模型或任意三方服务）。调查流程按分析模式决定是否调用真实模型。</p>
-        </div>
-      </div>
-      <div class="approvals-layout">
-        <div class="approvals-main">
           <section class="surface">
             <div class="surface-head">
-              <h2>接入参数</h2>
+              <h2>模型配置</h2>
               <span class="meta">API Key ${keyHint}</span>
             </div>
             <form id="llm-config-form" class="auth-form">
@@ -2577,7 +2832,7 @@ function llmConfigHtml(config) {
                 </label>
                 <label class="field">
                   <span>Max Tokens</span>
-                  <input type="number" name="max_tokens" min="1" max="65536" step="1" value="${esc(String(config.max_tokens ?? 1024))}">
+                  <input type="number" name="max_tokens" min="1" max="65536" step="1" value="${esc(String(config.max_tokens ?? 2048))}">
                 </label>
                 <label class="field">
                   <span>超时（秒，1–300）</span>
@@ -2617,11 +2872,7 @@ function llmConfigHtml(config) {
               <li>模型调用失败不会中断调查：自动降级为确定性流程，并在审计中记录失败原因。</li>
               <li>API Key 保存在本地数据库，界面只显示尾 4 位掩码；保存时留空表示沿用旧值，填 <code>-</code> 表示清除。</li>
             </ul>
-          </section>
-        </div>
-      </div>
-    </section>
-  `;
+          </section>`;
 }
 
 function wireLlmConfig() {
@@ -2711,7 +2962,8 @@ async function renderApprovalsView() {
     approvalActionMap = new Map(rows.map((row) => [row.action.action_id, row]));
     const pending = rows.filter((row) => row.action.status === "pending_approval");
     const ready = rows.filter((row) => row.action.status === "approved");
-    app.innerHTML = approvalsHtml(items.length, pending, ready);
+    const auto = rows.filter((row) => row.action.status === "executed");
+    app.innerHTML = approvalsHtml(items.length, pending, ready, auto);
     wireApprovals();
   } catch (error) {
     if (token !== viewToken) return;
@@ -2720,33 +2972,31 @@ async function renderApprovalsView() {
   }
 }
 
-function approvalsHtml(caseCount, pending, ready) {
+function approvalsHtml(caseCount, pending, ready, auto = []) {
   return `
     <section class="page">
       <div class="page-head">
         <div>
           <h1>审批台</h1>
-          <p>中风险动作必须由不同于申请人的操作人审批，并与当前证据快照绑定。</p>
         </div>
         <button type="button" id="refresh-approvals">刷新</button>
       </div>
       <div class="identity-row">
         <span class="actor-chip">当前身份 <strong title="${esc(getActor())}">${esc(actorLabel(getActor()))}</strong></span>
-        <span class="small muted">只能审批申请人以外的动作；相同操作人的批准会被服务端拒绝。</span>
       </div>
       <div class="overview">
         <div class="overview-item"><span>覆盖案件</span><strong>${caseCount}</strong></div>
         <div class="overview-item"><span>待审批</span><strong class="warn">${pending.length}</strong></div>
         <div class="overview-item"><span>已批准待执行</span><strong class="ok">${ready.length}</strong></div>
+        <div class="overview-item"><span>已自动处置</span><strong class="ok">${auto.length}</strong></div>
       </div>
-      <div class="approvals-layout">
-        <div class="approvals-main">
+      <div class="approvals-stack">
           <section class="surface">
             <div class="surface-head">
               <h2>待审批动作</h2>
               <span class="meta">${pending.length} 个 · 优先处理</span>
             </div>
-            ${pending.length ? pending.map((row) => approvalCard(row)).join("") : emptyState("当前没有待审批动作。")}
+            ${pending.length ? `<div class="approval-cards">${pending.map((row) => approvalCard(row)).join("")}</div>` : emptyState("当前没有待审批动作。")}
           </section>
           <section class="surface">
             <div class="surface-head">
@@ -2755,47 +3005,72 @@ function approvalsHtml(caseCount, pending, ready) {
             </div>
             ${ready.length ? readyTable(ready) : emptyState("当前没有已批准待执行动作。")}
           </section>
+          <section class="surface">
+            <div class="surface-head">
+              <h2>已自动处置（可逆动作）</h2>
+              <span class="meta">${auto.length} 个</span>
+            </div>
+            ${auto.length ? readyTable(auto) : emptyState("当前没有自动处置动作。")}
+          </section>
+      </div>
+      <div class="modal-backdrop" id="approval-modal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="approval-modal-title">
+          <h2 id="approval-modal-title">批准并执行</h2>
+          <p class="small muted" id="approval-modal-summary"></p>
+          <form id="approval-modal-form">
+            <div class="field">
+              <label for="approval-modal-reason">审批理由</label>
+              <textarea id="approval-modal-reason" name="reason" required maxlength="2000" rows="3" placeholder="批准依据或拒绝原因"></textarea>
+            </div>
+            <div class="button-row modal-actions">
+              <button type="button" id="approval-modal-cancel">取消</button>
+              <button type="submit" class="primary" id="approval-modal-confirm">确认</button>
+            </div>
+          </form>
         </div>
-        <aside class="approvals-side">
-          <div class="rules-note">
-            <h2>审批规则</h2>
-            <p>操作人必须与申请人不同。</p>
-            <p>批准时绑定的证据快照必须与案件当前快照一致。</p>
-            <p>中风险审批在 30 分钟后过期；高风险与受保护目标由策略直接阻断。</p>
-            <p>审批台不修改证据，只追加审批记录与审计事件。</p>
-          </div>
-        </aside>
       </div>
     </section>
   `;
 }
 
 function approvalCard({ caseData, action }) {
-  const sameActor = getActor() === action.requested_by;
+  const analysis = (caseData && caseData.llm_analysis) || {};
+  const recommendation = analysis.recommendation || {};
+  const claim = (Array.isArray(caseData.claims) ? caseData.claims : []).find(
+    (item) => item.claim_id === action.claim_id,
+  );
   return `
     <article class="approval-card" data-approval-card="${esc(action.action_id)}">
-      <div class="card-top">
-        <div>
-          <div class="card-title">${esc(ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作")}</div>
-          <a class="small mono" href="#/cases/${encodePath(caseData.case_id)}">${esc(caseData.title)}</a>
+      <div class="approval-row-main">
+        <div class="card-top">
+          <div>
+            <div class="card-title">${esc(ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作")} ${riskBadge(action.risk_tier)} ${statusBadge(action.status)}</div>
+            <a class="small mono" href="#/cases/${encodePath(caseData.case_id)}">${esc(caseData.title)}</a>
+          </div>
         </div>
-        <div>${riskBadge(action.risk_tier)} ${statusBadge(action.status)}</div>
+        <dl class="approval-meta">
+          <div>
+            <dt>目标</dt>
+            <dd class="mono">${esc(TARGET_TYPE_LABELS[action.target?.type] || action.target?.type || "?")}:${esc(action.target?.value || "?")}</dd>
+          </div>
+          <div>
+            <dt>申请人</dt>
+            <dd title="${esc(action.requested_by)}">${esc(actorLabel(action.requested_by))}</dd>
+          </div>
+          <div>
+            <dt>时间</dt>
+            <dd>${formatTime(action.created_at)}</dd>
+          </div>
+        </dl>
+        ${claim ? `<p class="approval-note"><span>依据判断</span>${esc(claim.text)}</p>` : ""}
+        ${recommendation.reason ? `<p class="approval-note"><span>模型理由</span>${esc(recommendation.reason)}</p>` : ""}
       </div>
-      <p class="small muted">
-        目标 <span class="mono">${esc(TARGET_TYPE_LABELS[action.target?.type] || action.target?.type || "?")}:${esc(action.target?.value || "?")}</span>
-      </p>
-      <p class="small muted">申请人 <span class="mono" title="${esc(action.requested_by)}">${esc(actorLabel(action.requested_by))}</span> · ${formatTime(action.created_at)}</p>
-      ${sameActor ? `<p class="small error-text">当前操作人与申请人相同，服务端会拒绝该审批。请先切换操作人。</p>` : ""}
-      <form data-approval-form="${esc(action.action_id)}">
-        <div class="field">
-          <label>审批理由</label>
-          <textarea name="reason" required maxlength="2000" placeholder="审批依据或拒绝原因"></textarea>
+      <div class="approval-side">
+        <div class="approval-actions">
+          <button type="button" class="primary" data-approve-action="${esc(action.action_id)}">批准并执行</button>
+          <button type="button" class="danger" data-reject-action="${esc(action.action_id)}">拒绝</button>
         </div>
-        <div class="button-row">
-          <button type="submit" class="primary" ${sameActor ? "disabled" : ""}>批准</button>
-          <button type="button" class="danger" data-reject-action="${esc(action.action_id)}" ${sameActor ? "disabled" : ""}>拒绝</button>
-        </div>
-      </form>
+      </div>
     </article>
   `;
 }
@@ -2812,7 +3087,7 @@ function readyTable(rows) {
               <td>${riskBadge(action.risk_tier)}</td>
               <td><a href="#/cases/${encodePath(caseData.case_id)}">${esc(caseData.title)}</a></td>
               <td class="mono">${esc(action.target?.type || "?")}:${esc(action.target?.value || "?")}</td>
-              <td><button type="button" data-ready-execute="${esc(action.action_id)}">执行</button></td>
+              <td>${action.status === "approved" ? `<button type="button" data-ready-execute="${esc(action.action_id)}">执行</button>` : statusBadge(action.status)}</td>
             </tr>
           `).join("")}
         </tbody>
@@ -2825,51 +3100,80 @@ function wireApprovals() {
   const refresh = $("#refresh-approvals");
   if (refresh) refresh.addEventListener("click", () => renderApprovalsView());
 
-  for (const form of $all("[data-approval-form]")) {
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const actionId = form.dataset.approvalForm;
-      const reason = String(new FormData(form).get("reason") || "").trim();
-      if (!reason) {
-        showError(new Error("审批理由不能为空"));
-        return;
-      }
-      const button = form.querySelector("button[type=submit]");
-      const done = setBusy(button, "批准中…");
-      try {
-        await decideAction(actionId, "approved", reason);
-        toast("审批已记录");
-        await renderApprovalsView();
-      } catch (error) {
-        showError(error);
-      } finally {
-        done();
-      }
-    });
+  const modal = $("#approval-modal");
+  const modalForm = $("#approval-modal-form");
+  const modalTitle = $("#approval-modal-title");
+  const modalSummary = $("#approval-modal-summary");
+  const modalReason = $("#approval-modal-reason");
+  const modalConfirm = $("#approval-modal-confirm");
+  let modalState = { actionId: null, decision: "approved" };
+
+  function closeApprovalModal() {
+    if (modal) modal.hidden = true;
+    modalState = { actionId: null, decision: "approved" };
   }
 
-  for (const button of $all("[data-reject-action]")) {
-    button.addEventListener("click", async () => {
-      const actionId = button.dataset.rejectAction;
-      const form = button.closest("form");
-      if (!form || !form.reportValidity()) return;
-      const reason = String(new FormData(form).get("reason") || "").trim();
-      if (!reason) {
-        showError(new Error("拒绝理由不能为空"));
-        return;
-      }
-      const done = setBusy(button, "拒绝中…");
-      try {
-        await decideAction(actionId, "rejected", reason);
-        toast("已拒绝动作");
-        await renderApprovalsView();
-      } catch (error) {
-        showError(error);
-      } finally {
-        done();
-      }
-    });
+  function openApprovalModal(actionId, decision) {
+    const row = approvalActionMap.get(actionId);
+    if (!row || !modal) return;
+    modalState = { actionId, decision };
+    const action = row.action;
+    const target = action.target || {};
+    modalTitle.textContent = decision === "approved" ? "批准并执行" : "拒绝动作";
+    modalConfirm.textContent = decision === "approved" ? "确认批准并执行" : "确认拒绝";
+    modalConfirm.className = decision === "approved" ? "primary" : "danger";
+    modalSummary.textContent = `${ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作"} · ${TARGET_TYPE_LABELS[target.type] || target.type || "?"}:${target.value || "?"} · ${row.caseData.title || ""}`;
+    modalReason.value = "";
+    modal.hidden = false;
+    modalReason.focus();
   }
+
+  for (const button of $all("[data-approve-action]")) {
+    button.addEventListener("click", () => openApprovalModal(button.dataset.approveAction, "approved"));
+  }
+  for (const button of $all("[data-reject-action]")) {
+    button.addEventListener("click", () => openApprovalModal(button.dataset.rejectAction, "rejected"));
+  }
+  $("#approval-modal-cancel")?.addEventListener("click", closeApprovalModal);
+  modal?.addEventListener("click", (event) => {
+    if (event.target === modal) closeApprovalModal();
+  });
+  modal?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeApprovalModal();
+  });
+  modalForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const { actionId, decision } = modalState;
+    if (!actionId) return;
+    const reason = String(new FormData(modalForm).get("reason") || "").trim();
+    if (!reason) {
+      showError(new Error("审批理由不能为空"));
+      return;
+    }
+    const done = setBusy(modalConfirm, decision === "approved" ? "批准并执行中…" : "拒绝中…");
+    try {
+      await decideAction(actionId, decision, reason);
+      if (decision === "approved") {
+        try {
+          const result = await api(`/v1/actions/${encodePath(actionId)}/execute`, {
+            method: "POST",
+            body: { dry_run: false },
+          });
+          toast(`已批准并执行：${statusLabel(result.status)}`);
+        } catch (executeError) {
+          showError(executeError);
+        }
+      } else {
+        toast("已拒绝动作");
+      }
+      closeApprovalModal();
+      await renderApprovalsView();
+    } catch (error) {
+      showError(error);
+    } finally {
+      done();
+    }
+  });
 
   for (const button of $all("[data-ready-execute]")) {
     button.addEventListener("click", async () => {
@@ -2992,10 +3296,11 @@ function auditHtml(cases, selected, audit, verify, report) {
         </div>
         ${events.length ? `<div class="audit-event-controls" role="group" aria-label="审计事件筛选">
           <div class="audit-filter-group">
-            <button type="button" class="audit-filter" data-audit-filter="key">重点事件 <span>${auditEventCounts(events).focus}</span></button>
-            <button type="button" class="audit-filter" data-audit-filter="all">全部 <span>${events.length}</span></button>
+            <button type="button" class="audit-filter" data-audit-filter="key">关键路径 <span>${auditEventCounts(events).focus}</span></button>
+            <button type="button" class="audit-filter" data-audit-filter="normal">模型与复核 <span>${auditEventCounts(events).model}</span></button>
             <button type="button" class="audit-filter" data-audit-filter="risk">风险/失败 <span>${auditEventCounts(events).risk}</span></button>
             <button type="button" class="audit-filter" data-audit-filter="bulk">批量接入 <span>${auditEventCounts(events).bulk}</span></button>
+            <button type="button" class="audit-filter" data-audit-filter="all">全部 <span>${events.length}</span></button>
           </div>
           <label class="audit-search"><span class="sr-only">搜索审计事件</span><input id="audit-search" type="search" placeholder="搜索事件、操作人、原始数据" value="${esc(auditSearch)}"></label>
         </div>
@@ -3039,22 +3344,55 @@ const AUDIT_EVENT_LABELS = {
   "action.executed": "动作执行",
   "action.rolled_back": "动作回滚",
   "policy.denied": "策略拒绝",
+  "investigate.plan": "调查规划",
+  "investigate.started": "调查开始",
+  "investigate.finished": "调查完成",
+  "investigate.playbook_matched": "技能包匹配",
+  "investigate.llm_analysis": "模型研判",
+  "triage.llm_analysis": "分诊研判",
+  "triage.finished": "分诊完成",
+  "responder.proposal": "Agent 提议",
+  "responder.instruction": "人工指令提议",
+  "responder.proposal_failed": "Agent 提议失败",
+  "responder.instruction_failed": "指令执行失败",
+  "agent.step": "Agent 节点",
+  "agent.tool_call": "Agent 工具调用",
 };
+
+const AUDIT_KEY_TYPES = new Set([
+  "case.created",
+  "case.closed",
+  "case.status_changed",
+  "investigate.finished",
+  "triage.finished",
+  "responder.proposal",
+  "responder.instruction",
+]);
 
 function auditEventImportance(event) {
   const type = String(event.event_type || "");
   const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
   const status = String(payload.status || payload.decision || "").toLowerCase();
   if (type === "alert.ingested" || type === "evidence.added") return "bulk";
-  if (type === "policy.denied" || type === "action.rolled_back" || /fail|denied|blocked|error/.test(status)) return "risk";
-  if (/^(action\.|approval\.)/.test(type) || type === "claim.verified" || type === "case.closed" || type === "case.status_changed") return "key";
+  if (
+    type === "policy.denied" ||
+    type === "action.rolled_back" ||
+    /fail|denied|blocked|error/.test(type) ||
+    /fail|denied|blocked|error/.test(status) ||
+    payload.ok === false
+  ) return "risk";
+  if (AUDIT_KEY_TYPES.has(type) || /^(action\.|approval\.)/.test(type)) return "key";
   return "normal";
 }
 
 function auditEventCounts(events) {
   const counts = { key: 0, risk: 0, bulk: 0, normal: 0 };
   for (const event of events) counts[auditEventImportance(event)] += 1;
-  return { ...counts, focus: counts.key + counts.normal };
+  return {
+    ...counts,
+    focus: counts.key + counts.risk,
+    model: counts.normal + counts.risk,
+  };
 }
 
 function auditEventSummary(event) {
@@ -3082,7 +3420,61 @@ function auditEventSummary(event) {
   if (type === "action.executed") return `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} · ${RISK_LABELS[String(p.risk_tier || "")] || p.risk_tier || "风险级别未知"} · ${p.simulated ? "模拟执行" : "已执行"}`;
   if (type === "action.rolled_back") return `已回滚${p.reason ? ` · ${p.reason}` : ""}`;
   if (type === "policy.denied") return `${p.operation || "动作"} · ${p.reason || "拒绝执行"}`;
-  const entries = Object.entries(p).slice(0, 3).map(([k, v]) => `${k}：${String(v)}`);
+  const clip = (value, max = 90) => {
+    const text = String(value || "").replace(/\s+/g, " ").trim();
+    return text.length > max ? `${text.slice(0, max)}…` : text;
+  };
+  const recText = (rec) => {
+    if (!rec || typeof rec !== "object" || !rec.action || rec.action === "none") return "";
+    const t = rec.target;
+    const targetText = t && typeof t === "object" ? `${t.type || ""}:${t.value || ""}` : String(t || "");
+    return ` · 建议${ACTION_TYPE_LABELS[rec.action] || rec.action}${targetText ? ` ${targetText}` : ""}`;
+  };
+  if (type === "investigate.plan") {
+    const sources = Array.isArray(p.sources) ? p.sources.join("/") : "";
+    return `${sources || "默认来源"} · ±${p.window_minutes ?? "?"} 分钟 · ${p.used ? "模型规划" : "默认采集"}${p.error ? " · 规划失败已回退" : ""}`;
+  }
+  if (type === "investigate.started") {
+    const win = p.window && typeof p.window === "object" ? `${p.window.from || ""} ~ ${p.window.to || ""}` : "";
+    return `${Array.isArray(p.sources) ? p.sources.join("/") : ""} · 实体 ${p.entity_count ?? 0}${win ? ` · ${win}` : ""}`;
+  }
+  if (type === "investigate.playbook_matched") {
+    const names = (Array.isArray(p.playbooks) ? p.playbooks : []).map((entry) => entry.name || entry.id);
+    return names.length ? `匹配 ${names.length} 个技能包：${clip(names.join("、"), 120)}` : "无匹配技能包";
+  }
+  if (type === "investigate.llm_analysis") {
+    if (!p.ok) return `模型研判未成功${p.error ? `：${clip(p.error, 80)}` : "（已降级为确定性流程）"}`;
+    const policy = p.playbook_policy === "on_policy" ? " · 符合技能包策略" : p.playbook_policy ? " · 偏离技能包策略" : "";
+    return `${p.model || "模型"} · ${clip(p.summary, 110)}${recText(p.recommendation)}${policy}`;
+  }
+  if (type === "investigate.finished") {
+    if (p.ok === false) return `调查失败：${clip(p.failure_reason || p.error, 110)}`;
+    const claims = p.claims_status && typeof p.claims_status === "object" ? Object.values(p.claims_status) : [];
+    const supported = claims.filter((s) => s === "supported").length;
+    return `新增证据 ${p.evidence_added ?? 0} · 新增链接 ${p.links_added ?? 0}${claims.length ? ` · 已支持 ${supported}/${claims.length}` : ""}`;
+  }
+  if (type === "triage.llm_analysis") {
+    if (!p.ok && p.used === false) return `分诊模型未成功${p.error ? `：${clip(p.error, 80)}` : ""}`;
+    return `优先级 ${p.priority || "—"} · ${clip(p.rationale || p.summary, 110)}`;
+  }
+  if (type === "triage.finished") return `优先级 ${p.priority || "—"}${p.severity ? ` · 级别 ${p.severity}` : ""}`;
+  if (type === "responder.proposal" || type === "responder.instruction") {
+    const t = p.target && typeof p.target === "object" ? `${p.target.type || ""}:${p.target.value || ""}` : "";
+    const head = type === "responder.instruction"
+      ? `人工指令“${clip(p.instruction, 60)}”`
+      : `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} ${t}`.trim();
+    return `${head} · ${statusLabel(p.status) || p.status || "已提议"}${p.reason ? ` · ${clip(p.reason, 70)}` : ""}`;
+  }
+  if (type === "responder.proposal_failed" || type === "responder.instruction_failed") {
+    return `${p.action || "动作"} 未能提议：${clip(p.error, 100)}`;
+  }
+  if (type === "agent.step") {
+    return `${p.agent || p.node || "agent"} · ${statusLabel(p.status) || p.status || ""}${p.duration_ms ? ` · ${p.duration_ms}ms` : ""}${p.error ? ` · ${clip(p.error, 80)}` : ""}`;
+  }
+  if (type === "agent.tool_call") {
+    return `${p.tool || "工具"} · ${statusLabel(p.status) || p.status || ""}${p.latency_ms ? ` · ${p.latency_ms}ms` : ""}${p.error ? ` · ${clip(p.error, 80)}` : ""}`;
+  }
+  const entries = Object.entries(p).slice(0, 3).map(([k, v]) => `${k}：${clip(v, 60)}`);
   return entries.length ? entries.join(" · ") : "无附加摘要";
 }
 
@@ -3092,30 +3484,103 @@ function auditEventSearchText(event) {
 
 function auditEventMatches(event) {
   const importance = auditEventImportance(event);
-  if (auditFilter === "key" && importance === "bulk") return false;
+  if (auditFilter === "key" && importance !== "key" && importance !== "risk") return false;
+  if (auditFilter === "normal" && importance !== "normal" && importance !== "risk") return false;
   if (auditFilter === "risk" && importance !== "risk") return false;
   if (auditFilter === "bulk" && importance !== "bulk") return false;
   const query = auditSearch.trim().toLowerCase();
   return !query || auditEventSearchText(event).includes(query);
 }
 
+const AUDIT_GROUPABLE_TYPES = new Set([
+  "evidence.added",
+  "alert.ingested",
+  "claim.verified",
+  "claim.created",
+  "case.evidence_snapshot_updated",
+  "agent.tool_call",
+]);
+
+function auditImportanceBadge(importance) {
+  const text = importance === "risk" ? "风险" : importance === "key" ? "关键" : importance === "bulk" ? "批量" : "常规";
+  return `<span class="event-importance" data-importance="${importance}">${text}</span>`;
+}
+
+function auditGroupSummary(type, group) {
+  if (type === "evidence.added") {
+    const counts = {};
+    for (const entry of group) {
+      const g = (entry.payload && entry.payload.source_group) || "unknown";
+      counts[g] = (counts[g] || 0) + 1;
+    }
+    return Object.entries(counts)
+      .map(([g, n]) => `${playbookSourceLabel(g) || g} ${n} 条`)
+      .join(" · ");
+  }
+  if (type === "claim.verified") {
+    const counts = {};
+    for (const entry of group) {
+      const s = (entry.payload && entry.payload.status) || "?";
+      counts[s] = (counts[s] || 0) + 1;
+    }
+    return Object.entries(counts)
+      .map(([s, n]) => `${statusLabel(s) || s} ${n}`)
+      .join(" · ");
+  }
+  return auditEventSummary(group[0]);
+}
+
+function auditEventRow(event) {
+  const importance = auditEventImportance(event);
+  const label = AUDIT_EVENT_LABELS[event.event_type] || event.event_type;
+  return `<tr data-importance="${importance}">
+    <td class="mono">${esc(event.event_seq)}</td>
+    <td><strong class="event-name" title="${esc(event.event_type)}">${esc(label)}</strong></td>
+    <td>${auditImportanceBadge(importance)}<span class="event-summary">${esc(auditEventSummary(event))}</span><details><summary class="small">查看原始数据</summary><pre class="event-payload">${esc(JSON.stringify(event.payload, null, 2))}</pre></details></td>
+    <td class="mono event-actor" title="${esc(event.actor)}">${esc(actorLabel(event.actor))}</td>
+    <td class="num" title="${esc(event.occurred_at)}">${formatTime(event.occurred_at)}</td>
+  </tr>`;
+}
+
+function auditGroupRow(group) {
+  const first = group[0];
+  const last = group[group.length - 1];
+  const importance = auditEventImportance(first);
+  const label = AUDIT_EVENT_LABELS[first.event_type] || first.event_type;
+  const items = group
+    .map(
+      (entry) =>
+        `<div class="audit-group-item"><span class="mono">#${esc(entry.event_seq)}</span> <span class="event-summary">${esc(auditEventSummary(entry))}</span><pre class="event-payload">${esc(JSON.stringify(entry.payload, null, 2))}</pre></div>`,
+    )
+    .join("");
+  return `<tr data-importance="${importance}" class="audit-group-row">
+    <td class="mono">${esc(first.event_seq)}–${esc(last.event_seq)}</td>
+    <td><strong class="event-name" title="${esc(first.event_type)}">${esc(label)}</strong> <span class="audit-group-count">×${group.length}</span></td>
+    <td>${auditImportanceBadge(importance)}<span class="event-summary">${esc(auditGroupSummary(first.event_type, group))}</span><details><summary class="small">展开 ${group.length} 条明细</summary>${items}</details></td>
+    <td class="mono event-actor" title="${esc(first.actor)}">${esc(actorLabel(first.actor))}</td>
+    <td class="num" title="${esc(first.occurred_at)} ~ ${esc(last.occurred_at)}">${formatTime(first.occurred_at)}–${formatTime(last.occurred_at)}</td>
+  </tr>`;
+}
+
 function auditEventsTable(events) {
   const visible = events.filter(auditEventMatches);
   if (!visible.length) return emptyState("当前筛选没有匹配的审计事件。");
+  const rows = [];
+  let index = 0;
+  while (index < visible.length) {
+    const event = visible[index];
+    let end = index + 1;
+    if (AUDIT_GROUPABLE_TYPES.has(event.event_type)) {
+      while (end < visible.length && visible[end].event_type === event.event_type) end += 1;
+    }
+    const group = visible.slice(index, end);
+    rows.push(group.length >= 3 ? auditGroupRow(group) : group.map(auditEventRow).join(""));
+    index = end;
+  }
   return `<div class="table-wrap audit-events-wrap">
     <table class="data-table audit-events-table">
       <thead><tr><th>序号</th><th>事件</th><th>判断 / 原始数据</th><th>操作人</th><th>时间</th></tr></thead>
-      <tbody>${visible.map((event) => {
-        const importance = auditEventImportance(event);
-        const label = AUDIT_EVENT_LABELS[event.event_type] || event.event_type;
-        return `<tr data-importance="${importance}">
-          <td class="mono">${esc(event.event_seq)}</td>
-          <td><strong class="event-name" title="${esc(event.event_type)}">${esc(label)}</strong></td>
-          <td><span class="event-importance" data-importance="${importance}">${importance === "risk" ? "风险" : importance === "key" ? "关键" : importance === "bulk" ? "批量" : "常规"}</span><span class="event-summary">${esc(auditEventSummary(event))}</span><details><summary class="small">查看原始数据</summary><pre class="event-payload">${esc(JSON.stringify(event.payload, null, 2))}</pre></details></td>
-          <td class="mono event-actor" title="${esc(event.actor)}">${esc(actorLabel(event.actor))}</td>
-          <td class="num" title="${esc(event.occurred_at)}">${formatTime(event.occurred_at)}</td>
-        </tr>`;
-      }).join("")}</tbody>
+      <tbody>${rows.join("")}</tbody>
     </table>
   </div>`;
 }
@@ -3124,10 +3589,11 @@ function auditFilterNote(events) {
   const counts = auditEventCounts(events);
   const query = auditSearch.trim();
   if (query) return `搜索“${query}” · ${events.filter(auditEventMatches).length} 条匹配`;
-  if (auditFilter === "all") return `显示全部 ${events.length} 条审计事件；默认视图会折叠批量接入事件。`;
+  if (auditFilter === "all") return `显示全部 ${events.length} 条审计事件；连续同类事件会折叠为汇总行。`;
+  if (auditFilter === "normal") return `模型研判、调查规划与逐条复核细节（${counts.model} 条）；关键路径见默认视图。`;
   if (auditFilter === "risk") return `${counts.risk} 条风险或失败事件，优先检查拒绝、回滚和异常状态。`;
   if (auditFilter === "bulk") return `${counts.bulk} 条批量接入事件，用于核对数据完整性，通常不是人工处置重点。`;
-  return `默认只显示 ${counts.focus} 条重点事件；已折叠 ${counts.bulk} 条批量告警/证据接入事件。`;
+  return `默认只显示 ${counts.focus} 条关键路径事件；${counts.normal + counts.bulk} 条模型复核与批量接入事件已折叠，可用上方筛选查看。`;
 }
 
 function renderAuditEventList(events) {
@@ -3557,7 +4023,7 @@ function dashboardBodyHtml(items) {
   if (!items.length) {
     return `<section class="surface dash-empty">
       <h2>暂无数据</h2>
-      <p>暂无数据——在服务器上运行 <code>bash scripts/run_w5.sh</code> 生成演示数据</p>
+      <p>暂无数据——接入告警（<code>POST /v1/alerts</code>）或运行 <code>bash scripts/start.sh</code> 启动服务后自动生成。</p>
     </section>`;
   }
   const counts = dashboardCounts(items);
@@ -3691,11 +4157,7 @@ let authConfigCache = null;
 
 async function authConfig() {
   if (authConfigCache) return authConfigCache;
-  try {
-    authConfigCache = await api("/v1/auth/config");
-  } catch {
-    authConfigCache = { mode: "password", password_login: true };
-  }
+  authConfigCache = await api("/v1/auth/config");
   return authConfigCache;
 }
 
@@ -3779,14 +4241,18 @@ function renderLogin(message = "") {
   }
   showAuthOverlay();
   if (message) setAuthError(message);
-  authConfig().then((config) => {
-    if (!authModeHint) return;
-    if (config.mode === "password" && config.password_login) {
-      authModeHint.textContent = "";
-    } else {
-      authModeHint.textContent = "当前部署为令牌模式：请在账号栏粘贴访问令牌，密码留空。";
-    }
-  });
+  authConfig()
+    .then((config) => {
+      if (!authModeHint) return;
+      if (config.mode === "password" && config.password_login) {
+        authModeHint.textContent = "";
+      } else {
+        authModeHint.textContent = "当前部署为令牌模式：请在账号栏粘贴访问令牌，密码留空。";
+      }
+    })
+    .catch(() => {
+      if (authModeHint) authModeHint.textContent = "无法读取登录模式，请检查服务状态后重试。";
+    });
 }
 
 async function submitAuth(formData) {
