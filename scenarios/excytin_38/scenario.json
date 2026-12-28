@@ -1,5 +1,5 @@
 {
-  "scenario_id": "w4-excytin-incident-38",
+  "scenario_id": "excytin-incident-38",
   "name": "ExCyTIn incident 38 evidence pilot",
   "description": "Real public ExCyTIn-Bench incident 38 alerts, normalized from Microsoft Defender SecurityAlert/AlertEvidence CSV. Claims are grounded in the incident report and alert evidence; c5 is an explicit unsupported hypothesis used as a negative control.",
   "source": {

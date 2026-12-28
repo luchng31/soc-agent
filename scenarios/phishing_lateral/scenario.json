@@ -1,5 +1,5 @@
 {
-  "scenario_id": "w3-phishing-lateral-001",
+  "scenario_id": "phishing-lateral-001",
   "name": "Office macro to encoded PowerShell and internal SMB discovery",
   "description": "Synthetic evidence-model scenario. All hostnames, users, IPs and events are fictional.",
   "time_window": {
@@ -24,9 +24,9 @@
           {"type": "process", "value": "WINWORD.EXE", "role": "actor"},
           {"type": "process", "value": "powershell.exe", "role": "actor"}
         ],
-        "raw_ref": "scenario://w3/a1",
-        "dedup_key": "w3:a1:ws-023:2026-11-02T08:02",
-        "labels": {"scenario": "w3"},
+        "raw_ref": "scenario://phishing-lateral/a1",
+        "dedup_key": "phishing-lateral:a1:ws-023:2026-11-02T08:02",
+        "labels": {"scenario": "phishing-lateral"},
         "taint": "trusted"
       }
     },
@@ -46,9 +46,9 @@
           {"type": "ip", "value": "10.20.0.5", "role": "target"},
           {"type": "ip", "value": "10.20.0.0/24", "role": "target"}
         ],
-        "raw_ref": "scenario://w3/a2",
-        "dedup_key": "w3:a2:ws-023:2026-11-02T08:06",
-        "labels": {"scenario": "w3"},
+        "raw_ref": "scenario://phishing-lateral/a2",
+        "dedup_key": "phishing-lateral:a2:ws-023:2026-11-02T08:06",
+        "labels": {"scenario": "phishing-lateral"},
         "taint": "trusted"
       }
     },
@@ -68,9 +68,9 @@
           {"type": "host", "value": "ws-023", "role": "target"},
           {"type": "ip", "value": "203.0.113.9", "role": "source"}
         ],
-        "raw_ref": "scenario://w3/a3",
-        "dedup_key": "w3:a3:alice:2026-11-02T08:00",
-        "labels": {"scenario": "w3"},
+        "raw_ref": "scenario://phishing-lateral/a3",
+        "dedup_key": "phishing-lateral:a3:alice:2026-11-02T08:00",
+        "labels": {"scenario": "phishing-lateral"},
         "taint": "trusted"
       }
     },
@@ -88,9 +88,9 @@
         "entities": [
           {"type": "host", "value": "ws-023", "role": "target"}
         ],
-        "raw_ref": "scenario://w3/a4",
-        "dedup_key": "w3:a4:ws-023:2026-11-02T07:00",
-        "labels": {"scenario": "w3"},
+        "raw_ref": "scenario://phishing-lateral/a4",
+        "dedup_key": "phishing-lateral:a4:ws-023:2026-11-02T07:00",
+        "labels": {"scenario": "phishing-lateral"},
         "taint": "trusted"
       }
     },
@@ -108,9 +108,9 @@
         "entities": [
           {"type": "host", "value": "ws-023", "role": "target"}
         ],
-        "raw_ref": "scenario://w3/a5",
-        "dedup_key": "w3:a5:ws-023:2026-11-02T08:09",
-        "labels": {"scenario": "w3"},
+        "raw_ref": "scenario://phishing-lateral/a5",
+        "dedup_key": "phishing-lateral:a5:ws-023:2026-11-02T08:09",
+        "labels": {"scenario": "phishing-lateral"},
         "taint": "untrusted"
       }
     },
@@ -128,9 +128,9 @@
         "entities": [
           {"type": "process", "value": "powershell.exe", "role": "related"}
         ],
-        "raw_ref": "scenario://w3/a6",
-        "dedup_key": "w3:a6:powershell:2026-11-02T08:10",
-        "labels": {"scenario": "w3"},
+        "raw_ref": "scenario://phishing-lateral/a6",
+        "dedup_key": "phishing-lateral:a6:powershell:2026-11-02T08:10",
+        "labels": {"scenario": "phishing-lateral"},
         "taint": "untrusted"
       }
     }

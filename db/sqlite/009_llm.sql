@@ -1,4 +1,4 @@
--- SOC-Agent LLM analysis configuration (SQLite mirror)
+-- soc-agent LLM analysis configuration (SQLite mirror)
 -- One-row mutable settings table backing the panel "模型配置" page.
 -- api_key is stored as configured for this local lab deployment; every HTTP
 -- response masks it.  Saves are whole-row upserts with blank api_key meaning

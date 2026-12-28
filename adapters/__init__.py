@@ -1,1 +1,1 @@
-"""Dataset adapters for the SOC-agent research slices."""
+"""Dataset adapters for the soc-agent research slices."""

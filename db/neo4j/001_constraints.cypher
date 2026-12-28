@@ -1,4 +1,4 @@
-// SOC-Agent Neo4j 5 初始化
+// soc-agent Neo4j 5 初始化
 // 图是 PostgreSQL 的派生视图，可从事实源重建。
 
 CREATE CONSTRAINT case_id_unique IF NOT EXISTS

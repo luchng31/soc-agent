@@ -1,4 +1,4 @@
--- SOC-Agent local bare-metal smoke schema (SQLite)
+-- soc-agent local bare-metal smoke schema (SQLite)
 -- 仅用于无 Docker / 无 PostgreSQL 的本机纵向切片；不是生产 schema。
 -- 生产目标仍是 db/postgres/001_init.sql。
 
@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS cases (
     CHECK (severity IN ('low', 'medium', 'high', 'critical')),
   scenario_id TEXT,
   evidence_snapshot_hash TEXT,
+  assignee TEXT,
+  sla_due_at TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
   state_version INTEGER NOT NULL DEFAULT 1,
   resolution TEXT
     CHECK (resolution IS NULL OR resolution IN ('true_positive', 'false_positive',

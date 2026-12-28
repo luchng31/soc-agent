@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app_w6.config import load_settings  # noqa: E402
+from soc_agent.config import load_settings  # noqa: E402
 
 
 def _sha256(path: Path) -> str:

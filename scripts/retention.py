@@ -14,10 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app_w6 import db  # noqa: E402
-from app_w6.config import load_settings  # noqa: E402
-from app_w6.retention import RetentionPolicy, run_retention  # noqa: E402
-from app_w6.services.object_store import ObjectStore  # noqa: E402
+from soc_agent import db  # noqa: E402
+from soc_agent.config import load_settings  # noqa: E402
+from soc_agent.retention import RetentionPolicy, run_retention  # noqa: E402
+from soc_agent.services.object_store import ObjectStore  # noqa: E402
+from soc_agent.system_settings import get_system_settings  # noqa: E402
 
 
 def main() -> int:
@@ -40,19 +41,20 @@ def main() -> int:
     args = parser.parse_args()
 
     settings = load_settings()
-    if not settings.retention_enabled and not args.force:
-        print(
-            json.dumps(
-                {"status": "disabled", "enabled": False},
-                ensure_ascii=False,
-                sort_keys=True,
-            )
-        )
-        return 0
     db.init_db(settings)
-    policy = RetentionPolicy.from_settings(settings)
     objects = None if args.no_objects else ObjectStore(settings)
     with db.connection(settings) as conn:
+        runtime = get_system_settings(conn, settings)
+        if not runtime.get("retention_enabled") and not args.force:
+            print(
+                json.dumps(
+                    {"status": "disabled", "enabled": False},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return 0
+        policy = RetentionPolicy.from_runtime(settings, runtime)
         summary = run_retention(
             conn,
             policy,

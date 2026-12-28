@@ -67,7 +67,6 @@ ENUM_NAMES = (
     "entity_type",
     "entity_role",
     "resolution",
-    "priority",
     "taint",
     "evidence_trust",
 )
@@ -168,33 +167,6 @@ _OPENAPI_SCHEMA_RE = re.compile(r"^    ([A-Za-z_][\w]*):\s*$")
 # Direct property header: ^        ([A-Za-z_][\w]*):\s*$  (8 spaces)
 _OPENAPI_PROPERTY_RE = re.compile(r"^        ([A-Za-z_][\w]*):\s*$")
 
-# Triage request body has an inline schema, so its priority enum is not inside
-# components and sits deeper (18 spaces).  Property header: ^\s+priority:\s*$
-_OPENAPI_PRIORITY_RE = re.compile(r"^(\s+)priority:\s*$")
-
-
-def _parse_openapi_priority(lines: list[str]) -> list[str]:
-    """Find the inline ``priority`` enum in POST /v1/cases/{case_id}/triage."""
-    for index, line in enumerate(lines):
-        match = _OPENAPI_PRIORITY_RE.match(line)
-        if not match:
-            continue
-        parent_indent = len(match.group(1))
-        for lookahead in range(index + 1, min(index + 8, len(lines))):
-            candidate = lines[lookahead]
-            enum_match = _OPENAPI_ENUM_RE.match(candidate)
-            if enum_match and len(enum_match.group(1)) > parent_indent:
-                rest = enum_match.group(2).strip()
-                if rest:
-                    return _flow_values(rest)
-                return _block_values(lines, lookahead, len(enum_match.group(1)))[0]
-            if candidate.strip() and (
-                len(candidate) - len(candidate.lstrip()) <= parent_indent
-            ):
-                break
-    return []
-
-
 def _parse_openapi() -> dict[str, dict[str, set[str]]]:
     found: dict[str, dict[str, set[str]]] = {}
     lines = OPENAPI_PATH.read_text(encoding="utf-8").splitlines()
@@ -257,8 +229,6 @@ def _parse_openapi() -> dict[str, dict[str, set[str]]]:
 
         index = next_index
 
-    priority = _parse_openapi_priority(lines)
-    _add(found, "priority", "api:openapi.yaml#triage.priority", priority)
     return found
 
 
@@ -376,15 +346,14 @@ def _parse_sqlite() -> dict[str, dict[str, set[str]]]:
 # ---------------------------------------------------------------------------
 
 PY_CONSTANTS = {
-    "severity": [("app_bare.server", "SEVERITIES")],
-    "case_status": [("app_bare.server", "CASE_STATUSES")],
-    "source_type": [("app_bare.server", "SOURCE_TYPES")],
-    "entity_type": [("app_bare.server", "ENTITY_TYPES")],
-    "entity_role": [("app_bare.server", "ENTITY_ROLES")],
-    "taint": [("app_bare.server", "TAINTS")],
-    "resolution": [("app_bare.app", "RESOLUTIONS")],
-    "priority": [("app_bare.app", "PRIORITIES")],
-    "risk_tier": [("app_bare.app", "RISK_TIERS")],
+    "severity": [("soc_agent.core", "SEVERITIES")],
+    "case_status": [("soc_agent.core", "CASE_STATUSES")],
+    "source_type": [("soc_agent.core", "SOURCE_TYPES")],
+    "entity_type": [("soc_agent.core", "ENTITY_TYPES")],
+    "entity_role": [("soc_agent.core", "ENTITY_ROLES")],
+    "taint": [("soc_agent.core", "TAINTS")],
+    "resolution": [("soc_agent.core", "RESOLUTIONS")],
+    "risk_tier": [("soc_agent.core", "RISK_TIERS")],
 }
 
 

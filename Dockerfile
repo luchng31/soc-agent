@@ -22,4 +22,4 @@ RUN useradd --create-home --uid 10001 app \
 USER app
 EXPOSE 8080
 
-CMD ["uvicorn", "app_w6.main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "soc_agent.main:app", "--host", "0.0.0.0", "--port", "8080"]

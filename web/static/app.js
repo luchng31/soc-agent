@@ -328,7 +328,7 @@ function getActor() {
 }
 
 function sessionToken() {
-  return window.sessionStorage.getItem("soc-agent.token") || "";
+  return "";
 }
 
 function applySessionHeaders(headers) {
@@ -487,7 +487,7 @@ const SCENARIO_NAMES = {
   "phishing": "钓鱼邮件",
   "account-anomaly": "账号异常行为",
   "privilege-abuse": "越权/特权滥用",
-  "w4-excytin-incident-38": "ExCyTIn 演示场景",
+  "excytin-incident-38": "ExCyTIn 演示场景",
   other: "其他",
 };
 
@@ -665,7 +665,7 @@ function updateNav(route) {
     title = route.view === "response" ? "案件响应" : "案件调查";
   }
   if (contextTitle) contextTitle.textContent = title;
-  document.title = `${title} · SOC-Agent`;
+  document.title = `${title} · soc-agent`;
 }
 
 function renderRoute() {
@@ -1045,18 +1045,28 @@ async function renderWorkspaceView(caseId, view = "investigation") {
   app.innerHTML = `<p class="loading">正在加载案件${mode === "response" ? "响应" : "调查"}视图...</p>`;
   try {
     const base = `/v1/cases/${encodePath(caseId)}`;
-    const [report, graph] = await Promise.all([api(`${base}/report`), api(`${base}/graph`)]);
+    const [report, graph, comments] = await Promise.all([
+      api(`${base}/report`),
+      api(`${base}/graph`),
+      caseOpsEnabled()
+        ? api(`${base}/comments`).catch(() => ({ items: [] }))
+        : Promise.resolve({ items: [] }),
+    ]);
     if (token !== viewToken) return;
     const caseData = report.case;
     const actions = Array.isArray(caseData.actions) ? caseData.actions : [];
     const snapshot = buildAiSnapshot(caseData, report, graph);
+    const commentItems = Array.isArray(comments.items) ? comments.items : [];
     app.innerHTML = `
       <section class="page">
         ${caseHeaderHtml(caseData, actions, mode, snapshot)}
         ${mode === "response" ? responseHtml(caseData, report, graph) : investigationHtml(caseData, report, graph, snapshot)}
+        ${fpRegistryEnabled() ? fpPanelHtml(caseData) : ""}
+        ${caseOpsEnabled() ? caseOpsPanelHtml(caseData, commentItems) : ""}
       </section>
     `;
     wireWorkspace(caseData, report, graph, token, mode);
+    wireCaseOps(caseData, token, mode);
   } catch (error) {
     if (token !== viewToken) return;
     app.innerHTML = `
@@ -1357,12 +1367,121 @@ function investigationHtml(caseData, report, graph, s) {
     ${modelAnalysisHtml(caseData)}
 
     ${entityMapHtml(s)}
-    ${agentPanelHtml(caseData)}
+    ${agentCapabilityEnabled() ? agentPanelHtml(caseData) : ""}
     <section class="surface">
       <div class="split-grid"><div class="split-col"><div class="surface-head"><h2>判断</h2><span class="meta">${claims.length} 条</span></div>${claims.length ? claims.map(claimCard).join("") : emptyState("该案件还没有判断结论。")}</div><div class="split-col"><div class="surface-head"><h2>证据</h2><span class="meta">${evidence.length} 条</span></div>${evidence.length ? evidence.map(evidenceCard).join("") : emptyState("该案件还没有证据。")}</div></div>
     </section>
     <details class="advanced-graph"><summary>高级：查看完整证据关系图 <span>${nodes.length} 节点 / ${edges.length} 边</span></summary><div class="advanced-graph-body">${renderGraph(graph)}<div class="graph-detail" id="graph-detail">点击节点查看属性。</div></div></details>
   </div>`;
+}
+
+function fpPanelHtml(caseData) {
+  return `<section class="surface fp-panel">
+    <div class="surface-head">
+      <h2>误报指纹</h2>
+      <span class="meta">裁决留痕式误报记忆</span>
+    </div>
+    <div class="button-row">
+      <button type="button" id="fp-check-btn">检查误报指纹</button>
+    </div>
+    <div id="fp-check-result" class="small muted">仅查询已有审批裁决，不会自动标记误报。</div>
+  </section>`;
+}
+
+function caseOpsPanelHtml(caseData, comments) {
+  const tags = Array.isArray(caseData.tags) ? caseData.tags.join(", ") : "";
+  const commentRows = comments.length
+    ? comments.map((item) => `<li class="small"><strong>${esc(actorLabel(item.author || ""))}</strong> · ${esc(item.created_at || "")}<br>${esc(item.body || "")}</li>`).join("")
+    : `<li class="small muted">还没有评论。</li>`;
+  return `<section class="surface case-ops-panel">
+    <div class="surface-head">
+      <h2>案件协作</h2>
+      <span class="meta">负责人 / SLA / 标签 / 评论</span>
+    </div>
+    <form id="case-ops-form" class="form-grid">
+      <div class="field">
+        <label for="case-assignee">负责人</label>
+        <input id="case-assignee" name="assignee" maxlength="128" value="${esc(caseData.assignee || "")}" placeholder="例如 user:analyst">
+      </div>
+      <div class="field">
+        <label for="case-sla">SLA 截止时间（RFC3339）</label>
+        <input id="case-sla" name="sla_due_at" maxlength="40" value="${esc(caseData.sla_due_at || "")}" placeholder="2026-12-31T00:00:00Z">
+      </div>
+      <div class="field wide">
+        <label for="case-tags">标签（逗号分隔）</label>
+        <input id="case-tags" name="tags" maxlength="512" value="${esc(tags)}">
+      </div>
+      <div class="form-actions wide">
+        <button type="submit" class="primary">保存协作信息</button>
+      </div>
+    </form>
+    <ul id="case-comments-list" class="comment-list">${commentRows}</ul>
+    <form id="case-comment-form" class="inline-form">
+      <div class="field wide">
+        <label for="case-comment-body">新增评论</label>
+        <textarea id="case-comment-body" name="body" required maxlength="4000"></textarea>
+      </div>
+      <button type="submit">添加评论</button>
+    </form>
+  </section>`;
+}
+
+function wireCaseOps(caseData, token, mode) {
+  const id = encodePath(caseData.case_id);
+  const infoForm = $("#case-ops-form");
+  if (infoForm) {
+    infoForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(infoForm);
+      const assignee = String(data.get("assignee") || "").trim();
+      const sla = String(data.get("sla_due_at") || "").trim();
+      const tags = String(data.get("tags") || "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const button = infoForm.querySelector("button[type=submit]");
+      const done = setBusy(button, "保存中…");
+      try {
+        await api(`/v1/cases/${id}`, {
+          method: "PATCH",
+          body: {
+            assignee: assignee || null,
+            sla_due_at: sla || null,
+            tags,
+          },
+        });
+        toast("案件协作信息已保存");
+        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+  const commentForm = $("#case-comment-form");
+  if (commentForm) {
+    commentForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(commentForm);
+      const body = String(data.get("body") || "").trim();
+      if (!body) return;
+      const button = commentForm.querySelector("button[type=submit]");
+      const done = setBusy(button, "提交中…");
+      try {
+        await api(`/v1/cases/${id}/comments`, {
+          method: "POST",
+          body: { body },
+        });
+        toast("评论已添加");
+        if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+      } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
 }
 
 const AGENT_NODE_LABELS = {
@@ -1372,6 +1491,22 @@ const AGENT_NODE_LABELS = {
   verifier: "复核",
   responder: "处置",
 };
+
+function capabilityEnabled(name) {
+  return !authConfigCache || authConfigCache[name] !== false;
+}
+
+function agentCapabilityEnabled() {
+  return capabilityEnabled("agent");
+}
+
+function caseOpsEnabled() {
+  return capabilityEnabled("case_ops");
+}
+
+function fpRegistryEnabled() {
+  return capabilityEnabled("fp_registry");
+}
 
 function agentPanelHtml(caseData) {
   const status = caseData.status || "";
@@ -1887,7 +2022,7 @@ function wireWorkspace(caseData, report, graph, token, mode) {
       try {
         await api(`/v1/cases/${encodePath(caseData.case_id)}/triage`, {
           method: "POST",
-          body: { priority: null },
+          body: {},
         });
         toast("案件已分诊");
         if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
@@ -1906,7 +2041,7 @@ function wireWorkspace(caseData, report, graph, token, mode) {
       try {
         await api(`/v1/cases/${encodePath(caseData.case_id)}/investigations`, {
           method: "POST",
-          body: { max_steps: 12 },
+          body: {},
         });
         toast("调查已启动");
         if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
@@ -2048,6 +2183,53 @@ function wireWorkspace(caseData, report, graph, token, mode) {
         }
         if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
       } catch (error) {
+        showError(error);
+      } finally {
+        done();
+      }
+    });
+  }
+
+  const fpCheckBtn = $("#fp-check-btn");
+  if (fpCheckBtn) {
+    fpCheckBtn.addEventListener("click", async () => {
+      const done = setBusy(fpCheckBtn, "检查中…");
+      const box = $("#fp-check-result");
+      try {
+        const result = await api(`/v1/cases/${encodePath(caseData.case_id)}/fp-check`, {
+          method: "POST",
+          body: {},
+        });
+        if (!box) return;
+        if (result.hit && result.verdict_id) {
+          box.innerHTML = `命中误报裁决 <span class="mono">${esc(result.verdict_id)}</span>`
+            + (result.claim ? ` · 已关联判断 <span class="mono">${esc(result.claim.claim_id)}</span>（${esc(statusLabel(result.claim.status))}）` : "")
+            + ` <button type="button" class="danger" id="fp-revoke-btn">撤销裁决</button>`;
+          const revokeBtn = $("#fp-revoke-btn");
+          if (revokeBtn) {
+            revokeBtn.addEventListener("click", async () => {
+              const reason = window.prompt("撤销误报裁决的原因：");
+              if (!reason || !reason.trim()) return;
+              const revokeDone = setBusy(revokeBtn, "撤销中…");
+              try {
+                await api(`/v1/fp/${encodePath(result.verdict_id)}/revoke`, {
+                  method: "POST",
+                  body: { reason: reason.trim() },
+                });
+                toast("误报裁决已撤销");
+                if (token === viewToken) await renderWorkspaceView(caseData.case_id, mode);
+              } catch (error) {
+                showError(error);
+              } finally {
+                revokeDone();
+              }
+            });
+          }
+        } else {
+          box.textContent = "未命中有效误报裁决。";
+        }
+      } catch (error) {
+        if (box) box.textContent = `检查失败：${error.message || "未知错误"}`;
         showError(error);
       } finally {
         done();
@@ -2709,7 +2891,6 @@ function settingsRuntimeHtml(runtime) {
         <label class="field">
           <span>防火墙执行模式</span>
           <select name="firewall_mode">
-            <option value="simulated" ${runtime.firewall_mode === "simulated" ? "selected" : ""}>simulated（仅记录）</option>
             <option value="dry-run" ${runtime.firewall_mode === "dry-run" ? "selected" : ""}>dry-run（生成命令不执行）</option>
             <option value="iptables" ${runtime.firewall_mode === "iptables" ? "selected" : ""}>iptables（真实封禁，需主机权限）</option>
           </select>
@@ -2770,7 +2951,7 @@ function wireSettings() {
       auto_investigation: data.get("auto_investigation") === "on",
       agent_auto_run: data.get("agent_auto_run") === "on",
       auto_daily_limit: Number(data.get("auto_daily_limit") || 0),
-      firewall_mode: String(data.get("firewall_mode") || "simulated"),
+      firewall_mode: String(data.get("firewall_mode") || "iptables"),
       retention_enabled: data.get("retention_enabled") === "on",
       retention_closed_case_days: Number(data.get("retention_closed_case_days") || 90),
       retention_tool_error_days: Number(data.get("retention_tool_error_days") || 30),
@@ -2799,8 +2980,8 @@ function showSettingsResult(message, ok) {
 
 function llmConfigSectionHtml(config) {
   const keyHint = config.api_key_set
-    ? `已保存 ${esc(config.api_key || "***")}`
-    : "尚未配置";
+    ? `环境变量已配置 ${esc(config.api_key || "***")}`
+    : "环境变量未配置";
   const mode = config.analysis_mode || "auto";
   return `
           <section class="surface">
@@ -2814,8 +2995,8 @@ function llmConfigSectionHtml(config) {
                 <input type="text" name="base_url" value="${esc(config.base_url)}" placeholder="https://opencode.ai/zen/v1" spellcheck="false">
               </label>
               <label class="field">
-                <span>API Key ${config.api_key_set ? "（留空保持不变，填 - 清除）" : ""}</span>
-                <input type="password" name="api_key" autocomplete="new-password" placeholder="${config.api_key_set ? "留空表示不修改" : "sk-..."}">
+                <span>API Key（由环境变量 SOC_LLM_API_KEY 提供，此处不可修改）</span>
+                <input type="text" value="${esc(config.api_key || "")}" placeholder="未配置" disabled>
               </label>
               <label class="field">
                 <span>模型名称</span>
@@ -2870,7 +3051,7 @@ function llmConfigSectionHtml(config) {
               <li>Base URL 填到版本段为止（如 <code>https://opencode.ai/zen/v1</code>），服务端自动拼接 <code>/chat/completions</code>。</li>
               <li>分析模式为 auto/llm 时，告警自动调查会把告警与平台命中发给模型；模型结论作为假设主张写入案件并计入审计链。</li>
               <li>模型调用失败不会中断调查：自动降级为确定性流程，并在审计中记录失败原因。</li>
-              <li>API Key 保存在本地数据库，界面只显示尾 4 位掩码；保存时留空表示沿用旧值，填 <code>-</code> 表示清除。</li>
+              <li>API Key 只从服务端环境变量 <code>SOC_LLM_API_KEY</code> 读取，不写入数据库；界面只显示尾 4 位掩码，修改后需重启服务生效。</li>
             </ul>
           </section>`;
 }
@@ -2892,15 +3073,13 @@ function wireLlmConfig() {
         enabled: data.get("enabled") === "on",
         analysis_mode: String(data.get("analysis_mode") || "auto"),
       };
-      const apiKey = String(data.get("api_key") || "");
-      if (apiKey) payload.api_key = apiKey;
       const button = form.querySelector("button[type=submit]");
       const done = setBusy(button, "保存中…");
       try {
         const saved = await api("/v1/llm/config", { method: "POST", body: payload });
         llmConfigCache = saved;
         showLlmTestResult(
-          `已保存。API Key：${saved.api_key_set ? esc(saved.api_key || "***") : "未配置"}`,
+          `已保存。API Key（环境变量）：${saved.api_key_set ? esc(saved.api_key || "***") : "未配置"}`,
           true,
         );
       } catch (error) {
@@ -3022,6 +3201,14 @@ function approvalsHtml(caseCount, pending, ready, auto = []) {
               <label for="approval-modal-reason">审批理由</label>
               <textarea id="approval-modal-reason" name="reason" required maxlength="2000" rows="3" placeholder="批准依据或拒绝原因"></textarea>
             </div>
+            <label class="field field-inline" id="fp-register-wrap" hidden>
+              <input type="checkbox" name="false_positive_registration" id="fp-register-check">
+              <span>同时登记为误报裁决（拒绝时生效，禁止 AI 自动标注）</span>
+            </label>
+            <div class="field" id="fp-ttl-wrap" hidden>
+              <label for="fp-register-ttl">误报有效期（秒，60..604800）</label>
+              <input type="number" id="fp-register-ttl" name="fp_ttl_seconds" min="60" max="604800" step="1" value="3600">
+            </div>
             <div class="button-row modal-actions">
               <button type="button" id="approval-modal-cancel">取消</button>
               <button type="submit" class="primary" id="approval-modal-confirm">确认</button>
@@ -3106,6 +3293,9 @@ function wireApprovals() {
   const modalSummary = $("#approval-modal-summary");
   const modalReason = $("#approval-modal-reason");
   const modalConfirm = $("#approval-modal-confirm");
+  const fpWrap = $("#fp-register-wrap");
+  const fpTtlWrap = $("#fp-ttl-wrap");
+  const fpCheck = $("#fp-register-check");
   let modalState = { actionId: null, decision: "approved" };
 
   function closeApprovalModal() {
@@ -3124,6 +3314,10 @@ function wireApprovals() {
     modalConfirm.className = decision === "approved" ? "primary" : "danger";
     modalSummary.textContent = `${ACTION_TYPE_LABELS[action.action_type] || action.action_type || "动作"} · ${TARGET_TYPE_LABELS[target.type] || target.type || "?"}:${target.value || "?"} · ${row.caseData.title || ""}`;
     modalReason.value = "";
+    const fpReject = decision === "rejected" && fpRegistryEnabled();
+    if (fpWrap) fpWrap.hidden = !fpReject;
+    if (fpTtlWrap) fpTtlWrap.hidden = !fpReject;
+    if (fpCheck) fpCheck.checked = false;
     modal.hidden = false;
     modalReason.focus();
   }
@@ -3152,7 +3346,14 @@ function wireApprovals() {
     }
     const done = setBusy(modalConfirm, decision === "approved" ? "批准并执行中…" : "拒绝中…");
     try {
-      await decideAction(actionId, decision, reason);
+      const registerFp = decision === "rejected" && Boolean(fpCheck && fpCheck.checked);
+      const ttlSeconds = Number(modalForm.querySelector("#fp-register-ttl")?.value || 3600);
+      await decideAction(
+        actionId,
+        decision,
+        reason,
+        registerFp ? { ttl_seconds: ttlSeconds } : null,
+      );
       if (decision === "approved") {
         try {
           const result = await api(`/v1/actions/${encodePath(actionId)}/execute`, {
@@ -3195,14 +3396,16 @@ function wireApprovals() {
   }
 }
 
-async function decideAction(actionId, decision, reason) {
+async function decideAction(actionId, decision, reason, fpRegistration = null) {
   const row = approvalActionMap.get(actionId);
   if (!row) throw new Error("审批动作已变化，请刷新后重试");
   const snapshot = row.action.evidence_snapshot_hash;
   if (!snapshot) throw new Error("动作缺少证据快照");
+  const payload = { decision, reason, evidence_snapshot_hash: snapshot };
+  if (fpRegistration) payload.false_positive_registration = fpRegistration;
   return api(`/v1/actions/${encodePath(actionId)}/approve`, {
     method: "POST",
-    body: { decision, reason, evidence_snapshot_hash: snapshot },
+    body: payload,
   });
 }
 
@@ -3417,7 +3620,7 @@ function auditEventSummary(event) {
     return `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} · ${RISK_LABELS[String(p.risk_tier || "")] || p.risk_tier || "风险级别未知"} · ${policyText} · ${statusLabel(p.status) || p.status || "已提议"}`;
   }
   if (type === "approval.recorded") return `${statusLabel(p.decision) || p.decision || "审批"} · ${event.actor ? actorLabel(event.actor) : "—"}`;
-  if (type === "action.executed") return `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} · ${RISK_LABELS[String(p.risk_tier || "")] || p.risk_tier || "风险级别未知"} · ${p.simulated ? "模拟执行" : "已执行"}`;
+  if (type === "action.executed") return `${ACTION_TYPE_LABELS[p.action_type] || p.action_type || "动作"} · ${RISK_LABELS[String(p.risk_tier || "")] || p.risk_tier || "风险级别未知"} · ${p.simulated ? "模拟执行（历史）" : "已执行"}`;
   if (type === "action.rolled_back") return `已回滚${p.reason ? ` · ${p.reason}` : ""}`;
   if (type === "policy.denied") return `${p.operation || "动作"} · ${p.reason || "拒绝执行"}`;
   const clip = (value, max = 90) => {
@@ -4195,6 +4398,7 @@ async function enterApp() {
   authConfigCache = null;
   if (authOverlay) authOverlay.hidden = true;
   document.body.classList.remove("auth-pending");
+  await authConfig().catch(() => null);
   startSysStatusPolling();
   startEnvMetricsPolling();
   renderRoute();
@@ -4203,7 +4407,7 @@ async function enterApp() {
 function renderLoginFallback() {
   app.innerHTML = `
     <section class="surface login-panel">
-      <h1>登录 SOC-Agent</h1>
+      <h1>登录 soc-agent</h1>
       <form id="login-form" class="login-form">
         <label class="field"><span>访问令牌</span><input type="password" name="token" autocomplete="off" required></label>
         <div class="form-actions"><button type="submit" class="primary">登录</button></div>
@@ -4218,12 +4422,16 @@ function renderLoginFallback() {
     const button = form.querySelector("button[type=submit]");
     const done = setBusy(button, "登录中…");
     try {
-      window.sessionStorage.setItem("soc-agent.token", token);
-      if (await loadIdentity()) {
+      const sessionResponse = await fetch("/v1/auth/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ token }),
+      });
+      if (sessionResponse.ok && (await loadIdentity())) {
         await enterApp();
         return;
       }
-      window.sessionStorage.removeItem("soc-agent.token");
       throw new ApiError("登录失败：token 无效");
     } catch (error) {
       showError(error);
@@ -4272,9 +4480,6 @@ async function submitAuth(formData) {
     body: JSON.stringify(body),
   });
   if (response.ok) {
-    if (!passwordLogin) {
-      window.sessionStorage.setItem("soc-agent.token", body.token);
-    }
     if (await loadIdentity()) {
       await enterApp();
       return;

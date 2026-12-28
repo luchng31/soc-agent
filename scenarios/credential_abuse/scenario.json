@@ -1,5 +1,5 @@
 {
-  "scenario_id": "w5-credential-abuse-001",
+  "scenario_id": "credential-abuse-001",
   "name": "Password spray and MFA fatigue against LAB\\svc_backup",
   "description": "Synthetic risk-tiered response scenario for the credential-abuse MVP class. A password spray against LAB\\svc_backup is followed by MFA fatigue, a successful sign-in from an anomalous IP, an unusual EDR logon and a mailbox-download burst. All hosts, users, IPs and events are fictional.",
   "time_window": {
@@ -22,9 +22,9 @@
           {"type": "host", "value": "backup-srv-01", "role": "target"},
           {"type": "user", "value": "LAB\\svc_backup", "role": "target"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a01.json",
-        "dedup_key": "w5:a01:backup-srv-01:2026-11-05T06:30",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "Discovery"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a01.json",
+        "dedup_key": "credential-abuse:a01:backup-srv-01:2026-11-05T06:30",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "Discovery"},
         "taint": "trusted"
       }
     },
@@ -43,9 +43,9 @@
           {"type": "ip", "value": "203.0.113.0/24", "role": "target"},
           {"type": "ip", "value": "198.51.100.23", "role": "target"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a02.json",
-        "dedup_key": "w5:a02:egress:2026-11-05T06:33",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "Discovery"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a02.json",
+        "dedup_key": "credential-abuse:a02:egress:2026-11-05T06:33",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "Discovery"},
         "taint": "trusted"
       }
     },
@@ -65,9 +65,9 @@
           {"type": "ip", "value": "198.51.100.23", "role": "source"},
           {"type": "host", "value": "backup-srv-01", "role": "target"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a03.json",
-        "dedup_key": "w5:a03:svc_backup:2026-11-05T07:12",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "CredentialAccess"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a03.json",
+        "dedup_key": "credential-abuse:a03:svc_backup:2026-11-05T07:12",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "CredentialAccess"},
         "taint": "trusted"
       }
     },
@@ -87,9 +87,9 @@
           {"type": "ip", "value": "198.51.100.23", "role": "source"},
           {"type": "host", "value": "backup-srv-01", "role": "target"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a04.json",
-        "dedup_key": "w5:a04:svc_backup:2026-11-05T07:38",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "CredentialAccess"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a04.json",
+        "dedup_key": "credential-abuse:a04:svc_backup:2026-11-05T07:38",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "CredentialAccess"},
         "taint": "trusted"
       }
     },
@@ -110,9 +110,9 @@
           {"type": "host", "value": "backup-srv-01", "role": "target"},
           {"type": "domain", "value": "corp.example", "role": "related"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a05.json",
-        "dedup_key": "w5:a05:svc_backup:2026-11-05T07:41",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "CredentialAccess"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a05.json",
+        "dedup_key": "credential-abuse:a05:svc_backup:2026-11-05T07:41",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "CredentialAccess"},
         "taint": "trusted"
       }
     },
@@ -133,9 +133,9 @@
           {"type": "ip", "value": "198.51.100.23", "role": "source"},
           {"type": "process", "value": "winlogon.exe", "role": "related"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a06.json",
-        "dedup_key": "w5:a06:backup-srv-01:2026-11-05T07:43",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "CredentialAccess"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a06.json",
+        "dedup_key": "credential-abuse:a06:backup-srv-01:2026-11-05T07:43",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "CredentialAccess"},
         "taint": "trusted"
       }
     },
@@ -157,9 +157,9 @@
           {"type": "file", "value": "backup_export.pst", "role": "target"},
           {"type": "domain", "value": "mail.corp.example", "role": "target"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a07.json",
-        "dedup_key": "w5:a07:backup-srv-01:2026-11-05T07:52",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "Collection"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a07.json",
+        "dedup_key": "credential-abuse:a07:backup-srv-01:2026-11-05T07:52",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "Collection"},
         "taint": "trusted"
       }
     },
@@ -178,9 +178,9 @@
           {"type": "host", "value": "backup-srv-01", "role": "source"},
           {"type": "ip", "value": "198.51.100.23", "role": "target"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a08.json",
-        "dedup_key": "w5:a08:backup-srv-01:2026-11-05T07:58",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "Exfiltration"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a08.json",
+        "dedup_key": "credential-abuse:a08:backup-srv-01:2026-11-05T07:58",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "Exfiltration"},
         "taint": "trusted"
       }
     },
@@ -199,9 +199,9 @@
           {"type": "ip", "value": "198.51.100.23", "role": "target"},
           {"type": "user", "value": "LAB\\helpdesk", "role": "related"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a09.json",
-        "dedup_key": "w5:a09:egress-ticket:2026-11-05T08:02",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "DefenseEvasion"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a09.json",
+        "dedup_key": "credential-abuse:a09:egress-ticket:2026-11-05T08:02",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "DefenseEvasion"},
         "taint": "untrusted"
       }
     },
@@ -220,9 +220,9 @@
           {"type": "ip", "value": "198.51.100.23", "role": "related"},
           {"type": "file", "value": "backup_export.pst", "role": "related"}
         ],
-        "raw_ref": "minio://soc-raw/scenarios/w5/a10.json",
-        "dedup_key": "w5:a10:backup-export:2026-11-05T08:06",
-        "labels": {"scenario": "w5", "dataset": "synthetic", "tactics": "Exfiltration"},
+        "raw_ref": "minio://soc-raw/scenarios/credential-abuse/a10.json",
+        "dedup_key": "credential-abuse:a10:backup-export:2026-11-05T08:06",
+        "labels": {"scenario": "credential-abuse", "dataset": "synthetic", "tactics": "Exfiltration"},
         "taint": "untrusted"
       }
     }

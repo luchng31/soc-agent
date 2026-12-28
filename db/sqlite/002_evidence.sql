@@ -1,4 +1,4 @@
--- SOC-Agent evidence-model (SQLite)
+-- soc-agent evidence-model (SQLite)
 -- Purpose: dependency-free evidence/claim storage for the evidence-model scenario replay.
 -- The production target remains db/postgres/001_init.sql + Neo4j.
 
@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS scenario_runs (
   scenario_id TEXT NOT NULL,
   case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
   seed INTEGER,
+  dataset_id TEXT,
+  dataset_version TEXT,
+  model TEXT,
+  prompt_version TEXT,
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'running', 'completed', 'failed')),
   config TEXT NOT NULL DEFAULT '{}',

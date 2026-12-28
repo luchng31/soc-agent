@@ -1,4 +1,4 @@
--- SOC-Agent PostgreSQL schema (experiment + production target)
+-- soc-agent PostgreSQL schema (experiment + production target)
 -- PostgreSQL 16+
 --
 -- This is the authoritative schema for the experiment/production deployment.

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://soc-agent.local/schemas/alert.schema.json",
   "title": "AlertIngest",
-  "description": "进入 SOC-Agent 的规范化告警。原始大载荷放对象存储，raw_ref 指向它。",
+  "description": "进入 soc-agent 的规范化告警。原始大载荷放对象存储，raw_ref 指向它。",
   "type": "object",
   "additionalProperties": false,
   "required": [

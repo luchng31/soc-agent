@@ -18,7 +18,7 @@ export SOC_SESSION_SECRET="${SOC_SESSION_SECRET:-soc-agent-local-secret}"
 mkdir -p "$(dirname "$DB_PATH")"
 
 if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/healthz"; then
-  echo "SOC-Agent already running on port ${PORT}"
+  echo "soc-agent already running on port ${PORT}"
   exit 0
 fi
 
@@ -28,12 +28,12 @@ else
   RUNNER=(python3 -m uvicorn)
 fi
 
-nohup "${RUNNER[@]}" app_w6.main:app --host "$HOST" --port "$PORT" \
+nohup "${RUNNER[@]}" soc_agent.main:app --host "$HOST" --port "$PORT" \
   > "$LOG_PATH" 2>&1 &
 
 for _ in $(seq 1 20); do
   if curl -sf -o /dev/null --max-time 1 "http://127.0.0.1:${PORT}/healthz"; then
-    echo "SOC-Agent started: http://127.0.0.1:${PORT}"
+    echo "soc-agent started: http://127.0.0.1:${PORT}"
     echo "  login: ${SOC_HUMAN_USERNAME} / ${SOC_HUMAN_PASSWORD}"
     echo "  db:    ${DB_PATH}"
     echo "  log:   ${LOG_PATH}"

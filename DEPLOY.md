@@ -1,4 +1,4 @@
-# SOC-Agent 部署文档
+# soc-agent 部署文档
 
 适用对象：在一台全新的 Linux 机器上部署本项目。推荐使用 **Docker Compose（方式一）**，无 Docker 环境时使用 **原生部署（方式二）**。
 
@@ -9,8 +9,8 @@
 | 组件 | 镜像/进程 | 端口 | 说明 |
 |---|---|---|---|
 | api | 应用镜像（FastAPI + uvicorn） | 8080（对外） | REST API + Web 控制台（`web/` 静态页面挂在 `/`） |
-| worker | 应用镜像（`python -m app_w6.worker`） | - | Redis Streams 调查任务消费者 |
-| migrate | 应用镜像（`python -m app_w6.migrate`） | - | 一次性初始化：建表、Neo4j 约束、MinIO bucket、Redis 消费组、demo 数据 |
+| worker | 应用镜像（`python -m soc_agent.worker`） | - | Redis Streams 调查任务消费者 |
+| migrate | 应用镜像（`python -m soc_agent.migrate`） | - | 一次性初始化：建表、Neo4j 约束、MinIO bucket、Redis 消费组、demo 数据 |
 | postgres | postgres:16-alpine | 内部 5432 | 主数据库 |
 | neo4j | neo4j:5-community | 内部 7687 | 图数据库（heap 256m–512m，pagecache 256m） |
 | redis | redis:7-alpine（AOF 开启） | 内部 6379 | 任务队列 + 限流 |
@@ -61,11 +61,11 @@ SOC_LLM_API_KEY=
 # SOC_LLM_MODEL=deepseek-chat
 
 # ---- 生产环境建议全部修改（compose 内置的只是实验室默认值）----
-SOC_DB_USER=socagent
+SOC_DB_USER=soc-agent
 SOC_DB_PASSWORD=请改成强密码
-SOC_DB_NAME=socagent
+SOC_DB_NAME=soc-agent
 SOC_NEO4J_PASSWORD=请改成强密码
-SOC_MINIO_ACCESS_KEY=socagent
+SOC_MINIO_ACCESS_KEY=soc-agent
 SOC_MINIO_SECRET_KEY=请改成强密码
 SOC_SERVICE_TOKEN=请改成随机串   # 机器间调用令牌，用于告警接入与 smoke 测试
 
@@ -95,7 +95,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 # 期望 {"status":"ok",...}
 
 # 端到端冒烟（告警接入 → 建案 → 分诊 → 审计链 → 报告）
-SOC_SERVICE_TOKEN=<.env 中的 SOC_SERVICE_TOKEN> scripts/w6_smoke.sh http://127.0.0.1:8080
+SOC_SERVICE_TOKEN=<.env 中的 SOC_SERVICE_TOKEN> scripts/smoke_service.sh http://127.0.0.1:8080
 ```
 
 浏览器访问 `http://<主机>:8080/` 进入 Web 控制台，用 `SOC_HUMAN_USERNAME / SOC_HUMAN_PASSWORD` 登录。
@@ -145,13 +145,13 @@ cd /opt/soc-agent
 set -a; source /etc/soc-agent/soc.env; set +a
 
 # 建表 + 检查点 schema（demo 数据按需：SOC_SEED_DEMO=1）
-.venv/bin/python -m app_w6.migrate
+.venv/bin/python -m soc_agent.migrate
 
 # API（前台验证）
-.venv/bin/uvicorn app_w6.main:app --host 0.0.0.0 --port 8080
+.venv/bin/uvicorn soc_agent.main:app --host 0.0.0.0 --port 8080
 
 # Worker（另开终端）
-.venv/bin/python -m app_w6.worker
+.venv/bin/python -m soc_agent.worker
 ```
 
 ### 4.4 systemd 常驻（生产建议）
@@ -160,7 +160,7 @@ set -a; source /etc/soc-agent/soc.env; set +a
 
 ```ini
 [Unit]
-Description=SOC-Agent API
+Description=soc-agent API
 After=network-online.target
 Wants=network-online.target
 
@@ -169,14 +169,14 @@ User=soc-agent
 Group=soc-agent
 WorkingDirectory=/opt/soc-agent
 EnvironmentFile=/etc/soc-agent/soc.env
-ExecStart=/opt/soc-agent/.venv/bin/uvicorn app_w6.main:app --host 0.0.0.0 --port 8080
+ExecStart=/opt/soc-agent/.venv/bin/uvicorn soc_agent.main:app --host 0.0.0.0 --port 8080
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`/etc/systemd/system/soc-worker.service` 同理，`ExecStart=/opt/soc-agent/.venv/bin/python -m app_w6.worker`。
+`/etc/systemd/system/soc-worker.service` 同理，`ExecStart=/opt/soc-agent/.venv/bin/python -m soc_agent.worker`。
 
 ```bash
 useradd --system --create-home soc-agent
@@ -198,7 +198,7 @@ systemctl daemon-reload && systemctl enable --now soc-retention.timer
 ## 5. 部署后验收清单
 
 - [ ] `curl http://127.0.0.1:8080/healthz` 返回 `status=ok`
-- [ ] `scripts/w6_smoke.sh` 全部 PASS（health / ingest / case / triage / audit / report）
+- [ ] `scripts/smoke_service.sh` 全部 PASS（health / ingest / case / triage / audit / report）
 - [ ] Web 控制台可用账号密码登录
 - [ ] `docker compose ps`（或 `systemctl status`）中所有服务无重启循环
 - [ ] 已修改所有默认口令（DB/Neo4j/MinIO/service token）
@@ -228,7 +228,7 @@ MinIO 中的对象不在 `backup.py` 覆盖范围内，需另行配置 MinIO 生
 | `SOC_INVESTIGATION_AUTO` | `0` | 告警自动触发调查 |
 | `SOC_MAX_REQUEST_BODY` | `2097152` | 请求体上限（2 MB） |
 
-完整变量清单见 `app_w6/config.py` 与 `compose.yaml` 的 `x-app-env` 段。
+完整变量清单见 `soc_agent/config.py` 与 `compose.yaml` 的 `x-app-env` 段。
 
 ## 8. 常见问题
 
@@ -241,4 +241,4 @@ MinIO 中的对象不在 `backup.py` 覆盖范围内，需另行配置 MinIO 生
 | Agent 调查报 LLM 认证错误 | `SOC_LLM_API_KEY` 未配置或失效 |
 | api 容器反复重启 | 先看 `docker compose logs migrate`：迁移失败会阻断 api/worker 启动 |
 | 反代后 Cookie 不带 Secure / 重定向异常 | 置 `SOC_SESSION_COOKIE_SECURE=1`，并把反代 IP 加入 `SOC_FORWARDED_ALLOW_IPS`（uvicorn `--proxy-headers` 已开启） |
-| `w6_smoke.sh` 401 | smoke 用 `SOC_SERVICE_TOKEN` 做 Bearer 认证，确认与 `.env` 一致 |
+| `smoke_service.sh` 401 | smoke 用 `SOC_SERVICE_TOKEN` 做 Bearer 认证，确认与 `.env` 一致 |

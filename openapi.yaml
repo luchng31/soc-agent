@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: SOC-Agent API
+  title: soc-agent API
   version: 0.4.0
   description: |
     证据驱动的 SOC 告警调查与受控响应 API。
@@ -154,6 +154,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    delete:
+      tags: [system]
+      operationId: deleteAuthSession
+      security: []
+      summary: 清除会话 Cookie
+      responses:
+        "200":
+          description: 已清除
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /v1/alerts:
     post:
       tags: [alerts]
@@ -254,6 +267,49 @@ paths:
                 $ref: "#/components/schemas/Case"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [cases]
+      operationId: updateCase
+      summary: 更新案件协作信息（负责人/SLA/标签）
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                assignee:
+                  type: string
+                  nullable: true
+                  maxLength: 128
+                sla_due_at:
+                  type: string
+                  nullable: true
+                  maxLength: 40
+                tags:
+                  type: array
+                  maxItems: 20
+                  items:
+                    type: string
+                    maxLength: 64
+      responses:
+        "200":
+          description: 更新后的 Case
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Case"
+        "400":
+          description: 参数不合法
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/cases/{case_id}/triage:
     post:
       tags: [cases]
@@ -268,10 +324,7 @@ paths:
           application/json:
             schema:
               type: object
-              properties:
-                priority:
-                  type: string
-                  enum: [low, normal, high, urgent]
+              additionalProperties: false
       responses:
         "202":
           description: 已排队
@@ -425,15 +478,7 @@ paths:
           application/json:
             schema:
               type: object
-              properties:
-                focus_claim_id:
-                  type: string
-                  format: uuid
-                max_steps:
-                  type: integer
-                  minimum: 1
-                  maximum: 12
-                  default: 12
+              additionalProperties: false
       responses:
         "202":
           description: 已排队
@@ -913,6 +958,265 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /metrics:
+    get:
+      tags: [system]
+      operationId: getMetrics
+      summary: Prometheus 指标文本
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+  /readyz:
+    get:
+      tags: [system]
+      operationId: getReadyz
+      summary: 就绪检查（数据库与已启用依赖）
+      responses:
+        "200":
+          description: 就绪
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "503":
+          description: 依赖不可用
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/admin/execution/health:
+    get:
+      tags: [system, admin]
+      operationId: getExecutionHealth
+      summary: 执行适配器健康检查
+      responses:
+        "200":
+          description: 适配器状态
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/admin/graph/dirty:
+    get:
+      tags: [system, admin]
+      operationId: getGraphDirty
+      summary: 查询待重建图投影的案件
+      responses:
+        "200":
+          description: dirty 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/admin/graph/rebuild:
+    post:
+      tags: [system, admin]
+      operationId: rebuildGraph
+      summary: 从事实库重建 Neo4j 图投影
+      responses:
+        "200":
+          description: 重建结果
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "503":
+          description: 图数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /v1/admin/retention/policy:
+    get:
+      tags: [system, admin]
+      operationId: getRetentionPolicy
+      summary: 读取有效期策略
+      responses:
+        "200":
+          description: 保留策略
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/admin/retention/run:
+    post:
+      tags: [system, admin]
+      operationId: runRetention
+      summary: 执行数据保留清理（默认 dry-run）
+      parameters:
+        - name: dry_run
+          in: query
+          schema:
+            type: boolean
+            default: true
+        - name: force
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: 清理摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "409":
+          description: 保留策略未启用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /v1/auth/config:
+    get:
+      tags: [system]
+      operationId: getAuthConfig
+      security: []
+      summary: 登录模式与能力发现
+      responses:
+        "200":
+          description: 认证与能力配置
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/me:
+    get:
+      tags: [system]
+      operationId: getMe
+      summary: 当前身份与权限
+      responses:
+        "200":
+          description: 当前身份
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/system/metrics:
+    get:
+      tags: [system]
+      operationId: getSystemMetrics
+      summary: 主机资源与进程运行时间
+      responses:
+        "200":
+          description: 系统指标
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/playbooks:
+    get:
+      tags: [system]
+      operationId: listPlaybooks
+      summary: 列出技能包库
+      responses:
+        "200":
+          description: 技能包列表
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/playbooks/match:
+    get:
+      tags: [system]
+      operationId: matchPlaybooks
+      summary: 按 rule_id/title/description 匹配技能包
+      parameters:
+        - name: rule_id
+          in: query
+          schema:
+            type: string
+        - name: title
+          in: query
+          schema:
+            type: string
+        - name: description
+          in: query
+          schema:
+            type: string
+        - name: source_type
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 匹配结果
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: 缺少匹配条件
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /v1/cases/{case_id}/comments:
+    get:
+      tags: [cases]
+      operationId: listCaseComments
+      summary: 列出案件评论
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: 评论列表
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    post:
+      tags: [cases]
+      operationId: addCaseComment
+      summary: 新增案件评论
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [body]
+              properties:
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: 参数不合法
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
 components:
   securitySchemes:
     bearerAuth:
@@ -1052,7 +1356,7 @@ components:
           description: 自动运行每日上限，0 表示不限
         firewall_mode:
           type: string
-          enum: [simulated, dry-run, iptables]
+          enum: [dry-run, iptables]
           description: 防火墙执行模式
         retention_enabled:
           type: boolean
@@ -1084,7 +1388,7 @@ components:
           maximum: 3650
         firewall_mode:
           type: string
-          enum: [simulated, dry-run, iptables]
+          enum: [dry-run, iptables]
         retention_enabled:
           type: boolean
         retention_closed_case_days:

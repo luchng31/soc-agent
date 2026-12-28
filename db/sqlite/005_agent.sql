@@ -1,4 +1,4 @@
--- SOC-Agent multi-agent layer (SQLite mirror)
+-- soc-agent multi-agent layer (SQLite mirror)
 -- Purpose: persist every agent node attempt and every LLM call so the
 -- research mirror can replay/audit the multi-agent path without PostgreSQL.
 -- The production target is the matching tables in db/postgres/001_init.sql.

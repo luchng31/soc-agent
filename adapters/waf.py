@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import unquote
 
-from app_bare.server import (
+from soc_agent.core import (
     ENTITY_ROLES,
     ENTITY_TYPES,
     SEVERITIES,

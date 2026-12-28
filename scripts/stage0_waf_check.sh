@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage-0 WAF pipeline validation (WAF log -> alert -> case -> audit).
 #
-# Boots a throw-away bare server on a free loopback port, pushes the WAF
+# Boots a throw-away app server on a free loopback port, pushes the WAF
 # adapter fixture through the live API, then proves:
 #   (a) each attack alert creates exactly one case with its alert attached
 #   (b) re-pushing identical alerts is idempotent (same case ids, no growth)
@@ -14,6 +14,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+PY="${PYTHON:-$ROOT/.venv/bin/python}"
+[[ -x "$PY" ]] || PY=python3
+export SOC_ANALYST_TOKEN="${SOC_ANALYST_TOKEN:-stage0-analyst-token}"
 
 TMP="$(mktemp -d)"
 SERVER_PID=""
@@ -47,8 +51,8 @@ PY
 )"
 BASE="http://127.0.0.1:${PORT}"
 
-SOC_DB_PATH="$TMP/soc.db" python3 app_bare/server.py --host 127.0.0.1 --port "$PORT" \
-  >"$TMP/server.log" 2>&1 &
+SOC_DB_PATH="$TMP/soc.db" SOC_AUTH_MODE=static SOC_HOST=127.0.0.1 SOC_PORT="$PORT" \
+  "$PY" -m soc_agent.main >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
 
 ready=0
@@ -59,17 +63,17 @@ for _ in $(seq 1 200); do
   fi
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     cat "$TMP/server.log" >&2 || true
-    fail "bare server exited before /healthz became ready"
+    fail "app server exited before /healthz became ready"
   fi
   sleep 0.1
 done
 if [[ "$ready" != "1" ]]; then
   cat "$TMP/server.log" >&2 || true
-  fail "bare server did not become ready at $BASE/healthz"
+  fail "app server did not become ready at $BASE/healthz"
 fi
-pass "temp bare server ready at $BASE (db=$TMP/soc.db)"
+pass "temp app server ready at $BASE (db=$TMP/soc.db)"
 
-TOKEN="$(python3 -c 'from app_bare.auth import ANALYST_TOKEN; print(ANALYST_TOKEN)')"
+TOKEN="$("$PY" -c 'from soc_agent.config import load_settings; print(load_settings().analyst_token)')"
 AUTH=(-H "Authorization: Bearer ${TOKEN}")
 
 # --out proves deterministic conversion; --push is the required live path.

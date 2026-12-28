@@ -1,10 +1,10 @@
 {
-  "experiment_id": "pilot-w3-w4-w5",
+  "experiment_id": "pilot-evidence-response",
   "name": "Evidence-model phishing lateral, ExCyTIn sample incident 38 and risk-tiered response credential abuse pilot",
   "scenarios": [
     {
-      "id": "w3-phishing-lateral",
-      "scenario_path": "scenarios/w3_phishing_lateral/scenario.json",
+      "id": "phishing-lateral",
+      "scenario_path": "scenarios/phishing_lateral/scenario.json",
       "expected": {
         "alerts": 6,
         "evidence": 6,
@@ -19,8 +19,8 @@
       }
     },
     {
-      "id": "w4-excytin-38",
-      "scenario_path": "scenarios/w4_excytin_38/scenario.json",
+      "id": "excytin-38",
+      "scenario_path": "scenarios/excytin_38/scenario.json",
       "expected": {
         "alerts": 16,
         "evidence": 16,
@@ -36,8 +36,8 @@
       }
     },
     {
-      "id": "w5-credentials",
-      "scenario_path": "scenarios/w5_credentials/w5_credentials_scenario.json",
+      "id": "credential-abuse",
+      "scenario_path": "scenarios/credential_abuse/scenario.json",
       "expected": {
         "alerts": 10,
         "evidence": 10,

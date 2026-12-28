@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 
 PY="${PYTHON:-.venv/bin/python}"
 
-"$PY" -m compileall -q app_w6 app_bare tests
+"$PY" -m compileall -q soc_agent tests
 "$PY" scripts/check_enums.py
 "$PY" -m unittest discover -s tests -q
 

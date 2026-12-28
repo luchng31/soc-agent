@@ -1,4 +1,4 @@
--- SOC-Agent multi-agent tool gateway (SQLite mirror)
+-- soc-agent multi-agent tool gateway (SQLite mirror)
 -- One append-only row per guarded tool call.  The matching production table
 -- lives in db/postgres/001_init.sql.
 

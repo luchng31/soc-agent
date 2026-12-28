@@ -6,8 +6,8 @@ It deliberately does not require Docker, MySQL, FastAPI, or pandas.
 
 Example:
     python3 -m adapters.excytin \
-        --incident-dir /tmp/w4-excytin/data_anonymized/incidents/incident_38 \
-        --out scenarios/w4_excytin_38/scenario.json
+        --incident-dir /tmp/excytin/data_anonymized/incidents/incident_38 \
+        --out scenarios/excytin_38/scenario.json
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import argparse
 import csv
 import ipaddress
 import json
-import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
@@ -36,7 +35,7 @@ DEFAULT_INCIDENT = "incident_38"
 DEFAULT_OUTPUT = (
     Path(__file__).resolve().parents[1]
     / "scenarios"
-    / "w4_excytin_38"
+    / "excytin_38"
     / "scenario.json"
 )
 
@@ -465,7 +464,7 @@ def build_scenario(
     ]
 
     return {
-        "scenario_id": f"w4-excytin-{incident_name.replace('_', '-')}",
+        "scenario_id": f"excytin-{incident_name.replace('_', '-')}",
         "name": "ExCyTIn incident 38 evidence pilot",
         "description": (
             "Real public ExCyTIn-Bench incident 38 alerts, normalized from "

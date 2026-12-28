@@ -1,4 +1,4 @@
--- SOC-Agent risk-tiered response RTA schema (SQLite)
+-- soc-agent risk-tiered response RTA schema (SQLite)
 -- Purpose: dependency-free action/approval persistence for the risk-tiered response pilot.
 -- The production target remains db/postgres/001_init.sql.
 

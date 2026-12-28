@@ -1,4 +1,4 @@
--- SOC-Agent risk-tiered false-positive verdict registry (SQLite)
+-- soc-agent risk-tiered false-positive verdict registry (SQLite)
 -- Purpose: persistent, human-adjudicated false-positive memory ("裁决留痕").
 -- A registration row is only ever created from an APPROVER rejection
 -- (analyst_verdict evidence); AI auto-marking is forbidden by design.

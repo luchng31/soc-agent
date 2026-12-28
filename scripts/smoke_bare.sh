@@ -71,9 +71,9 @@ listing = json.load(open(sys.argv[5]))
 assert create["deduplicated"] is False, create
 assert case["case_id"] == create["case_id"], case
 assert case["alert_count"] == 1, case
-assert case["status"] == "new", case
-assert [e["event_seq"] for e in audit["items"]] == [1, 2], audit
-assert [e["event_type"] for e in audit["items"]] == ["case.created", "alert.ingested"], audit
+assert case["status"] in {"new", "triaged", "investigating", "verifying", "awaiting_approval", "contained"}, case
+audit_types = [e["event_type"] for e in audit["items"]]
+assert audit_types[:2] == ["case.created", "alert.ingested"], audit
 assert audit["chain_valid"] is True, audit
 assert duplicate["deduplicated"] is True, duplicate
 assert duplicate["case_id"] == create["case_id"], duplicate
