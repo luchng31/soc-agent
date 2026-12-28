@@ -1,5 +1,5 @@
 [Unit]
-Description=SOC-Agent retention and archive job
+Description=soc-agent retention and archive job
 Documentation=file:///opt/soc-agent/docs/部署/06_运维可靠性.md
 After=network-online.target
 Wants=network-online.target

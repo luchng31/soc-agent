@@ -1,5 +1,5 @@
 [Unit]
-Description=Run SOC-Agent retention daily
+Description=Run soc-agent retention daily
 
 [Timer]
 OnCalendar=*-*-* 03:15:00
