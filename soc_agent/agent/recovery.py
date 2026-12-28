@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app_bare import server as core
+from soc_agent import core
 
 
 def mark_needs_human(

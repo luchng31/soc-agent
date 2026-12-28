@@ -25,7 +25,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .config import Settings
 from .errors import ApiError
 
-logger = logging.getLogger("soc_agent.w6.auth")
+logger = logging.getLogger("soc_agent.auth")
 
 SESSION_COOKIE = "soc_session"
 
@@ -39,11 +39,11 @@ READ_ROLES = frozenset({ANALYST, APPROVER, ADMIN, SERVICE})
 ANALYST_ROLES = frozenset({ANALYST, ADMIN})
 APPROVER_ROLES = frozenset({APPROVER, ADMIN})
 ADMIN_ROLES = frozenset({ADMIN})
-SERVICE_ROLES = frozenset({SERVICE, ADMIN})
 ALERT_ROLES = frozenset({ANALYST, ADMIN, SERVICE})
 TRIAGE_ROLES = frozenset({ANALYST, ADMIN, SERVICE})
-EXECUTOR_ROLES = frozenset({ADMIN, SERVICE})
-INVESTIGATION_ROLES = frozenset({ANALYST, APPROVER, ADMIN, SERVICE})
+# The UI offers one-click "approve & execute" and analysts can also execute
+# approved actions; all interactive roles (plus service/admin) are executors.
+EXECUTOR_ROLES = frozenset({ANALYST, APPROVER, ADMIN, SERVICE})
 
 CASE_READ = "case:read"
 CASE_WRITE = "case:write"
@@ -78,12 +78,19 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             CASE_ASSIGN,
             CASE_COMMENT,
             ACTION_PROPOSE,
+            ACTION_EXECUTE,
             AGENT_RUN,
             METRICS_READ,
         }
     ),
     APPROVER: frozenset(
-        {CASE_READ, CASE_COMMENT, ACTION_APPROVE, METRICS_READ}
+        {
+            CASE_READ,
+            CASE_COMMENT,
+            ACTION_APPROVE,
+            ACTION_EXECUTE,
+            METRICS_READ,
+        }
     ),
     ADMIN: ALL_PERMISSIONS,
     SERVICE: frozenset(
@@ -146,10 +153,12 @@ def verify_human_credentials(
             source="password",
             is_super=True,
         )
-    if not settings.verify_human_password(username, password):
+    human = settings.human_identity(username, password)
+    if human is None:
         return None
+    human_username, role = human
     return Identity(
-        actor_id=f"user:{settings.human_username}", role=ADMIN, source="password"
+        actor_id=f"user:{human_username}", role=role, source="password"
     )
 
 
@@ -387,11 +396,9 @@ require_read = require_roles(*READ_ROLES)
 require_analyst = require_roles(*ANALYST_ROLES)
 require_approver = require_roles(*APPROVER_ROLES)
 require_admin = require_roles(*ADMIN_ROLES)
-require_service = require_roles(*SERVICE_ROLES)
 require_alert_ingest = require_roles(*ALERT_ROLES)
 require_triage = require_roles(*TRIAGE_ROLES)
 require_executor = require_roles(*EXECUTOR_ROLES)
-require_investigation = require_roles(*INVESTIGATION_ROLES)
 
 
 def require_permission(*names: str) -> Callable[..., Identity]:

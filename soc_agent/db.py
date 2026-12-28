@@ -1,7 +1,8 @@
 """Database wiring for the target-stack API.
 
-All domain code still lives in ``app_bare`` and uses its narrow DB-API facade.
-The target stack only selects the target once at startup and hands out short-lived
+Domain code lives in ``soc_agent.domain`` and uses the narrow DB-API facade
+in ``soc_agent.infra.db``.  This module only selects the target once at
+startup and hands out short-lived
 connections per request.  PostgreSQL is used when ``SOC_DB_URL`` starts with
 ``postgresql://``/``postgres://``; otherwise the SQLite research mirror is
 used, which keeps local contract tests dependency-free.
@@ -13,14 +14,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from app_bare import db as db_backend
-from app_bare import server as core
+from soc_agent.infra import db as db_backend
+from soc_agent import core
 
 from .config import Settings
 
 
 def configure(settings: Settings) -> None:
-    """Point the shared ``app_bare`` module at the configured database."""
+    """Point the shared ``soc_agent.core`` module at the configured database."""
 
     core.DB_PATH = settings.db_target
 
@@ -32,8 +33,7 @@ def init_db(settings: Settings) -> None:
 
 @contextmanager
 def connection(settings: Settings) -> Iterator[Any]:
-    configure(settings)
-    conn = core.connect()
+    conn = core.connect(settings.db_target)
     try:
         yield conn
     finally:

@@ -16,7 +16,7 @@ from typing import Any
 
 from ..config import Settings
 
-logger = logging.getLogger("soc_agent.w6.agent.checkpoint")
+logger = logging.getLogger("soc_agent.agent.checkpoint")
 
 _SETUP_DONE: set[str] = set()
 _SETUP_LOCK = threading.Lock()

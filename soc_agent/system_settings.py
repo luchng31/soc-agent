@@ -22,7 +22,7 @@ FIELDS = (
     "retention_tool_error_days",
 )
 
-FIREWALL_MODES = ("simulated", "dry-run", "iptables")
+FIREWALL_MODES = ("dry-run", "iptables")
 
 
 def _to_bool(value: Any) -> bool:
@@ -47,7 +47,7 @@ def get_system_settings(conn: Any, settings: Settings) -> dict[str, Any]:
         "auto_investigation": bool(settings.auto_investigation),
         "agent_auto_run": False,
         "auto_daily_limit": 0,
-        "firewall_mode": "simulated",
+        "firewall_mode": "iptables",
         "retention_enabled": bool(settings.retention_enabled),
         "retention_closed_case_days": int(settings.retention_closed_case_days),
         "retention_tool_error_days": int(settings.retention_tool_error_days),
@@ -91,7 +91,7 @@ def get_system_settings(conn: Any, settings: Settings) -> dict[str, Any]:
             result[key] = _to_bool(value)
         elif key == "firewall_mode":
             mode = str(value).strip().lower()
-            result[key] = mode if mode in FIREWALL_MODES else "simulated"
+            result[key] = mode if mode in FIREWALL_MODES else "iptables"
         elif key in (
             "auto_daily_limit",
             "retention_closed_case_days",
@@ -118,7 +118,7 @@ def validate_patch(body: dict[str, Any]) -> dict[str, Any]:
         mode = str(body["firewall_mode"] or "").strip().lower()
         if mode not in FIREWALL_MODES:
             raise ValueError(
-                "firewall_mode must be simulated, dry-run or iptables"
+                "firewall_mode must be dry-run or iptables"
             )
         normalized["firewall_mode"] = mode
     for field in (
@@ -179,6 +179,6 @@ def save_system_settings(
 
 
 def _now_iso() -> str:
-    from app_bare import server as core
+    from soc_agent import core
 
     return core.now_iso()

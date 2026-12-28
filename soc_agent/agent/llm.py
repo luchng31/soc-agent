@@ -160,8 +160,6 @@ class OpenAICompatibleClient:
                 if attempt == 2 or not _retryable_error(exc):
                     raise LlmError(f"{type(exc).__name__}: {exc}") from exc
                 time.sleep(0.5 * (2**attempt))
-        else:
-            raise LlmError("chat completion failed after retries")
 
         choice = response.choices[0]
         text = choice.message.content or ""
@@ -247,7 +245,7 @@ class OpenAICompatibleClient:
 def _db_llm_config(conn: Any) -> dict[str, Any] | None:
     import sqlite3
 
-    from app_bare import llm as bare_llm
+    from soc_agent.domain import llm_config as bare_llm
 
     try:
         config = bare_llm.get_config(conn)
@@ -277,7 +275,7 @@ def build_llm(settings: Settings, conn: Any = None) -> OpenAICompatibleClient:
 
     if settings.llm_api_key or conn is None:
         return OpenAICompatibleClient(settings)
-    from app_bare import llm as bare_llm
+    from soc_agent.domain import llm_config as bare_llm
 
     config = _db_llm_config(conn)
     if config is None:

@@ -2,8 +2,9 @@
 
 ``actions.execute_action`` still owns policy, approval and audit.  An actuator
 only performs the external side effect (WAF block, EDR isolate, AD disable,
-ticket, notification) and returns a normalized result.  The default actuator is
-simulated; the HTTP gateway adapter is the reference for a lab V0/WAF gateway.
+ticket, notification) and returns a normalized result.  The HTTP gateway
+adapter is the reference actuator; without a configured gateway every
+actuation fails explicitly instead of being simulated.
 """
 
 from .base import (
@@ -13,7 +14,7 @@ from .base import (
     ActuatorRegistry,
     ExecutionConfigError,
     ExecutionError,
-    SimulatedActuator,
+    UnconfiguredActuator,
 )
 from .factory import build_actuator
 from .http_gateway import HttpGatewayActuator
@@ -26,6 +27,6 @@ __all__ = [
     "ExecutionConfigError",
     "ExecutionError",
     "HttpGatewayActuator",
-    "SimulatedActuator",
+    "UnconfiguredActuator",
     "build_actuator",
 ]

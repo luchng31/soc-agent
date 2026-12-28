@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app_bare import server as core
+from soc_agent import core
 
 from ..llm import LlmUsage
 from ..runtime import latest_completed
@@ -64,24 +64,6 @@ def compact_alerts(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return items
-
-
-def compact_evidence(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for item in items[:MAX_TOOL_RESULT_ITEMS]:
-        row = dict(item)
-        row["summary"] = _truncate_text(
-            row.get("summary"), MAX_EVIDENCE_SUMMARY_CHARS
-        )
-        out.append(row)
-    if len(items) > MAX_TOOL_RESULT_ITEMS:
-        out.append(
-            {
-                "evidence_id": None,
-                "note": f"{len(items) - MAX_TOOL_RESULT_ITEMS} more evidence omitted",
-            }
-        )
-    return out
 
 
 def compact_claims(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

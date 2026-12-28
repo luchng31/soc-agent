@@ -12,12 +12,11 @@ import logging
 from pathlib import Path
 from typing import Any, Iterable
 
-from app_bare import api_views
-from app_bare import server as core
+from soc_agent.domain import api_views
 
 from ..config import Settings
 
-logger = logging.getLogger("soc_agent.w6.graph")
+logger = logging.getLogger("soc_agent.graph")
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 CONSTRAINTS_PATH = BASE_DIR / "db" / "neo4j" / "001_constraints.cypher"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from app_bare import server as core
+from soc_agent import core
 
 from ...config import Settings
 from ..budget import Budget, BudgetExceeded, estimate_tokens

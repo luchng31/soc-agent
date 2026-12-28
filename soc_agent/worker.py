@@ -17,7 +17,7 @@ from .services.graph import GraphUnavailable
 from .services.object_store import ObjectStoreUnavailable
 from .services.queue import QueueUnavailable, decode_message
 
-logger = logging.getLogger("soc_agent.w6.worker")
+logger = logging.getLogger("soc_agent.worker")
 
 
 class _Stopper:

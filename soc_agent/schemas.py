@@ -1,7 +1,7 @@
 """Pydantic request models for the target-stack OpenAPI surface.
 
 The models make the published contract self-documenting.  Domain validation is
-still performed by ``app_bare.server.validate_alert`` and the action/fp
+still performed by ``soc_agent.core.validate_alert`` and the action/fp
 modules, so local bare-metal semantics remain the single source of truth.
 """
 
@@ -43,12 +43,11 @@ class NaturalLanguageActionIn(StrictModel):
 
 
 class TriageIn(StrictModel):
-    priority: Literal["low", "normal", "high", "urgent"] | None = None
+    """Triage has no operator-supplied parameters; body must be an object."""
 
 
 class InvestigationIn(StrictModel):
-    focus_claim_id: str | None = None
-    max_steps: int = Field(default=12, ge=1, le=12)
+    """Investigation uses the case's configured defaults; empty object only."""
 
 
 class TargetIn(StrictModel):

@@ -119,15 +119,6 @@ class ObjectStore:
             raise ObjectStoreUnavailable(str(exc)) from exc
         return removed
 
-    def presigned_get(self, bucket: str, key: str, expires_seconds: int = 900) -> str:
-        client = self.connect()
-        if client is None:
-            raise ObjectStoreUnavailable("minio is disabled")
-        try:
-            return client.presigned_get_object(bucket, key, expires=expires_seconds)
-        except Exception as exc:  # pragma: no cover - depends on server
-            raise ObjectStoreUnavailable(str(exc)) from exc
-
     def health(self) -> dict[str, Any]:
         if not self.enabled:
             return {"status": "disabled"}

@@ -16,11 +16,11 @@ from fastapi import (
 )
 from fastapi.responses import PlainTextResponse
 
-from app_bare import api_views
-from app_bare import case_ops
-from app_bare import cev
-from app_bare import investigator
-from app_bare import server as core
+from soc_agent.domain import api_views
+from soc_agent.domain import case_ops
+from soc_agent.domain import cev
+from soc_agent.domain import loghub_investigator as investigator
+from soc_agent import core
 
 from ..auth import (
     Identity,
@@ -54,15 +54,10 @@ from ..services.graph import GraphUnavailable
 from ..services.object_store import ObjectStoreUnavailable
 from ..services.queue import QueueUnavailable
 
-logger = logging.getLogger("soc_agent.w6.cases")
+logger = logging.getLogger("soc_agent.cases")
 router = APIRouter(tags=["cases"])
 
-CLOSE_ALLOWED_STATUSES = {
-    "triaged",
-    "awaiting_approval",
-    "contained",
-    "needs_human",
-}
+CLOSE_ALLOWED_STATUSES = core.CLOSE_ALLOWED_STATUSES
 
 
 def _case_row(conn: Any, case_id: str) -> Any:
@@ -109,9 +104,15 @@ def ingest_alert(
     services: Services = Depends(get_services),
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
+    from ..connectors import (
+        ConnectorConfigError,
+        build_default_registry,
+    )
+
     try:
-        alert = core.validate_alert(payload.model_dump())
-    except core.ValidationError as exc:
+        connector = build_default_registry().get("webhook")
+        alert = connector.parse(payload.model_dump()).to_payload()
+    except ConnectorConfigError as exc:
         raise ApiError(400, "VALIDATION_ERROR", str(exc)) from exc
 
     existing = conn.execute(
@@ -275,7 +276,9 @@ def ingest_alert(
                 "service:investigator",
                 None,
             )
-    elif runtime.get("auto_investigation") and settings.loghub_url:
+    elif runtime.get("auto_investigation") and (
+        settings.loghub_url or investigator._base_url()
+    ):
         _schedule_investigation(
             settings,
             services,
@@ -554,7 +557,6 @@ def triage_case(
                 "from": "new",
                 "to": "triaged",
                 "trigger": "triage",
-                "priority": body.priority,
             },
         )
         conn.execute("COMMIT")
@@ -583,12 +585,15 @@ def start_investigation(
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
     case_id = _parse_uuid(case_id, "case_id")
-    focus_claim_id = body.focus_claim_id
-    if focus_claim_id is not None:
-        focus_claim_id = _parse_uuid(focus_claim_id, "focus_claim_id")
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = _case_row(conn, case_id)
+        if str(row["status"]) == "investigating":
+            # Idempotent re-start: a job is already queued/running for this
+            # case (double click, client retry). Return the current case
+            # without scheduling a duplicate investigation.
+            conn.execute("ROLLBACK")
+            return core.case_dict(conn, row)
         if str(row["status"]) != "triaged":
             conn.execute("ROLLBACK")
             raise ApiError(
@@ -615,8 +620,6 @@ def start_investigation(
                 "from": "triaged",
                 "to": "investigating",
                 "trigger": "investigation",
-                "focus_claim_id": focus_claim_id,
-                "max_steps": body.max_steps,
             },
         )
         conn.execute("COMMIT")
@@ -645,8 +648,11 @@ def start_investigation(
 @router.post("/v1/cases/{case_id}/investigate")
 def investigate_case(
     case_id: str,
-    identity: Identity = Depends(require_triage),
+    # Read-only evidence pull: openapi.yaml documents analyst and approver
+    # as callers; any authenticated read role may run it.
+    identity: Identity = Depends(require_read),
     trace_id: str = Depends(trace_id_dependency),
+    settings: Settings = Depends(get_settings),
     services: Services = Depends(get_services),
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
@@ -668,20 +674,41 @@ def investigate_case(
         raise ApiError(
             502, "PLATFORM_UNAVAILABLE", f"platform unreachable: {exc.detail}"
         ) from exc
-    from app_bare import responder as responder_module
+    from soc_agent.domain import responder as responder_module
+    from .actions import (
+        _actuate_executed_item,
+        _sync_case_status,
+        policy_guard_for,
+    )
 
+    proposed_item = None
     try:
         conn.execute("BEGIN IMMEDIATE")
-        responder_module.propose_from_investigation(
-            conn, case_id, trace_id, "agent:responder"
+        proposed_item = responder_module.propose_from_investigation(
+            conn,
+            case_id,
+            trace_id,
+            "agent:responder",
+            policy_guard=policy_guard_for(settings),
         )
         conn.execute("COMMIT")
+    except ApiError:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
     except Exception:
         try:
             conn.execute("ROLLBACK")
         except Exception:
             pass
         logger.exception("responder proposal failed for %s", case_id)
+    proposed_item = _actuate_executed_item(
+        conn, services, proposed_item, trace_id, identity.actor_id
+    )
+    if proposed_item is not None and proposed_item.get("status") == "failed":
+        _sync_case_status(conn, proposed_item, trace_id, identity.actor_id)
     sync_case_safe(services, conn, case_id)
     return {
         "case_id": case_id,
@@ -693,21 +720,38 @@ def investigate_case(
 @router.post("/v1/cases/{case_id}/agent-propose")
 def agent_propose_case(
     case_id: str,
+    response: Response,
     identity: Identity = Depends(require_triage),
     trace_id: str = Depends(trace_id_dependency),
+    settings: Settings = Depends(get_settings),
     services: Services = Depends(get_services),
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
     case_id = _parse_uuid(case_id, "case_id")
     _case_row(conn, case_id)
-    from app_bare import responder as responder_module
+    from soc_agent.domain import responder as responder_module
+    from .actions import (
+        _actuate_executed_item,
+        _sync_case_status,
+        policy_guard_for,
+    )
 
     try:
         conn.execute("BEGIN IMMEDIATE")
         item = responder_module.propose_from_investigation(
-            conn, case_id, trace_id, "agent:responder"
+            conn,
+            case_id,
+            trace_id,
+            "agent:responder",
+            policy_guard=policy_guard_for(settings),
         )
         conn.execute("COMMIT")
+    except ApiError:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
     except Exception:
         try:
             conn.execute("ROLLBACK")
@@ -715,9 +759,17 @@ def agent_propose_case(
             pass
         logger.exception("agent proposal failed for %s", case_id)
         raise ApiError(500, "AGENT_PROPOSE_FAILED", "agent proposal failed")
+    item = _actuate_executed_item(
+        conn, services, item, trace_id, identity.actor_id
+    )
+    if item is not None and item.get("status") == "failed":
+        _sync_case_status(conn, item, trace_id, identity.actor_id)
     sync_case_safe(services, conn, case_id)
     if item is None:
         return {"case_id": case_id, "proposed": False}
+    # openapi.yaml: 201 when an action was proposed, 200 when there was
+    # nothing to propose.
+    response.status_code = 201
     return {
         "case_id": case_id,
         "proposed": True,

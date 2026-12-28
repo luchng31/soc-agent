@@ -1,9 +1,11 @@
 """Risk-tiered response RTA pilot: replay the ExCyTIn sample Case, then exercise L0-L3 decisions.
 
 Run:
-    python3 -m app_bare.w5_demo --db /tmp/w5-pilot.db
+    python3 -m soc_agent.response_pilot --db /tmp/response-pilot.db
 
-The executor is simulated. No host, firewall, EDR or network change is made.
+This pilot is offline decision exercise against a throwaway database: it
+records RTA outcomes only. Production execution goes through the router
+actuators (execution gateway / local firewall) and never through here.
 """
 
 from __future__ import annotations
@@ -14,19 +16,19 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .actions import (
+from soc_agent.domain.actions import (
     approve_action,
     execute_action,
     get_action,
-    open_w5_db,
+    open_action_db,
     propose_action,
     rollback_action,
 )
-from .scenario_runner import run_scenario
-from .server import BASE_DIR, verify_chain
+from soc_agent.scenario_runner import run_scenario
+from soc_agent.core import BASE_DIR, verify_chain
 
-DEFAULT_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
-DEFAULT_DB = BASE_DIR / "var" / "w5_pilot.db"
+DEFAULT_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
+DEFAULT_DB = BASE_DIR / "var" / "response_pilot.db"
 
 
 def _summary(action: dict[str, Any]) -> dict[str, Any]:
@@ -56,7 +58,7 @@ def _spec(
         "action_type": action_type,
         "risk_tier": risk_tier,
         "target": target,
-        "params": {"pilot": "w5"},
+        "params": {"pilot": "risk-tiered-response"},
         "rollback_plan": (
             {"action": f"undo_{action_type}", "target": target["value"]}
             if rollback
@@ -90,9 +92,9 @@ def main() -> None:
         item["claim_key"]: item["claim_id"]
         for item in scenario_result["comparisons"]
     }
-    trace_id = f"w5:{run_id}"
-    key_prefix = f"w5-demo:{run_id}"
-    conn = open_w5_db(args.db)
+    trace_id = f"response-pilot:{run_id}"
+    key_prefix = f"response-pilot:{run_id}"
+    conn = open_action_db(args.db)
     try:
         l0 = propose_action(
             conn,
@@ -213,7 +215,7 @@ def main() -> None:
             and chain_valid
         )
         result = {
-            "pilot": "w5-rta",
+            "pilot": "risk-tiered-response",
             "db": str(Path(args.db).resolve()),
             "case_id": case_id,
             "run_id": run_id,

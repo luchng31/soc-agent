@@ -13,8 +13,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app_bare import api_views
-from app_bare import server as core
+from soc_agent.domain import api_views
+from soc_agent import core
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,23 @@ class RetentionPolicy:
         return cls(
             closed_case_days=max(int(settings.retention_closed_case_days), 0),
             tool_error_days=max(int(settings.retention_tool_error_days), 0),
+            batch_size=max(int(settings.retention_batch_size), 1),
+        )
+
+    @classmethod
+    def from_runtime(
+        cls, settings: Any, runtime: dict[str, Any]
+    ) -> "RetentionPolicy":
+        """Build policy from DB-persisted system_settings (UI editable)."""
+        return cls(
+            closed_case_days=max(
+                int(runtime.get("retention_closed_case_days", settings.retention_closed_case_days)),
+                0,
+            ),
+            tool_error_days=max(
+                int(runtime.get("retention_tool_error_days", settings.retention_tool_error_days)),
+                0,
+            ),
             batch_size=max(int(settings.retention_batch_size), 1),
         )
 

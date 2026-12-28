@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .server import (
+from soc_agent.core import (
     BASE_DIR,
     append_audit,
     canonical_json,
@@ -53,12 +53,7 @@ def entity_key(entity_type: str, value: str) -> str:
     return f"{entity_type}:{value.strip().lower()}"
 
 
-def entity_dict(key: str) -> dict[str, str]:
-    entity_type, _, value = key.partition(":")
-    return {"entity_key": key, "type": entity_type, "value": value}
-
-
-def open_w3_db(db_path: Path | str | None = None) -> sqlite3.Connection:
+def open_evidence_db(db_path: Path | str | None = None) -> sqlite3.Connection:
     """Initialize local bare-metal + evidence-model schemas and return a SQLite connection."""
     init_db(db_path)
     conn = connect(db_path)

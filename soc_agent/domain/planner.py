@@ -17,9 +17,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from . import llm as llm_module
-from .evidence import entity_key
-from .server import ENTITY_TYPES, canonical_json
+from soc_agent.domain import llm_config as llm_module
+from soc_agent.domain.evidence import entity_key
+from soc_agent.core import ENTITY_TYPES, canonical_json
 
 PLANNER_AGENT = "planner"
 PLANNER_PROMPT_VERSION = "planner-v2"

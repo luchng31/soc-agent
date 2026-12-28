@@ -6,8 +6,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from app_bare import fp_registry
-from app_bare import server as core
+from soc_agent.domain import fp_registry
+from soc_agent import core
 
 from ..auth import Identity, require_analyst, require_approver
 from ..deps import (

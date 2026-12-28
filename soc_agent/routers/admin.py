@@ -47,10 +47,14 @@ def save_admin_settings(
 def retention_policy(
     identity: Identity = Depends(require_admin),
     settings: Settings = Depends(get_settings),
+    conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
+    runtime = sys_settings.get_system_settings(conn, settings)
     return {
-        "enabled": settings.retention_enabled,
-        "policy": retention.RetentionPolicy.from_settings(settings).to_dict(),
+        "enabled": bool(runtime.get("retention_enabled")),
+        "policy": retention.RetentionPolicy.from_runtime(
+            settings, runtime
+        ).to_dict(),
     }
 
 
@@ -63,13 +67,14 @@ def run_retention_endpoint(
     services: Services = Depends(get_services),
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
-    if not settings.retention_enabled and not force:
+    runtime = sys_settings.get_system_settings(conn, settings)
+    if not runtime.get("retention_enabled") and not force:
         raise ApiError(
             409,
             "RETENTION_DISABLED",
             "retention is disabled; pass force=true to run anyway",
         )
-    policy = retention.RetentionPolicy.from_settings(settings)
+    policy = retention.RetentionPolicy.from_runtime(settings, runtime)
     try:
         return retention.run_retention(
             conn,

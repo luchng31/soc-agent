@@ -16,7 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-logger = logging.getLogger("soc_agent.w6.errors")
+logger = logging.getLogger("soc_agent.errors")
 
 
 class ApiError(Exception):

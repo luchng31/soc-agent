@@ -1,6 +1,6 @@
 """Playbook library endpoints backing the 规则编排 panel.
 
-The library itself lives in ``app_bare.playbooks``; this router exposes it on
+The library itself lives in ``soc_agent.domain.playbooks``; this router exposes it on
 the target-stack API with the same response contract as the bare app.
 """
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from app_bare import playbooks as playbooks_module
+from soc_agent.domain import playbooks as playbooks_module
 
 from ..auth import Identity, require_read
 from ..errors import ApiError

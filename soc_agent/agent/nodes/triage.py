@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app_bare import server as core
+from soc_agent import core
 
 from ...config import Settings
 from ...metrics import METRICS

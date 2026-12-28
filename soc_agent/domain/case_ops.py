@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from .server import append_audit, canonical_json, case_dict, now_iso
+from soc_agent.core import append_audit, canonical_json, case_dict, now_iso
 
 _UNSET = object()
 MAX_ASSIGNEE = 128

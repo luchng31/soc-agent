@@ -5,13 +5,15 @@ This module backs the ``模型配置`` page: one mutable ``llm_config`` row hold
 ``chat()`` posts a single chat-completion request with ``urllib`` (no external
 dependencies, matching the bare app).  ``analyze_case()`` asks the model for a
 strict JSON verdict and performs at most one repair round-trip, mirroring the
-``app_w6`` agent semantics without pydantic.
+``soc_agent`` agent semantics without pydantic.
 
 Config semantics
 ----------------
 
-* ``api_key`` is stored as configured for this local lab deployment; every
-  HTTP response masks it via :func:`masked_config`.
+* ``api_key`` is read only from the ``SOC_LLM_API_KEY`` environment
+  variable and is never persisted to the database; every HTTP response
+  masks it via :func:`masked_config`.  The legacy ``api_key`` column is
+  kept blank and any previously stored value is ignored.
 * ``analysis_mode`` selects how ``investigator.run_investigation`` produces its
   analyst conclusion: ``simulated`` keeps the deterministic evidence flow only,
   ``llm`` forces the model call, ``auto`` uses the model only when ``enabled``,
@@ -23,6 +25,7 @@ Config semantics
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -30,7 +33,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from .server import canonical_json, now_iso
+from soc_agent.core import canonical_json, now_iso
 
 DEFAULT_USER_AGENT = "soc-agent-bare/0.2"
 # The analyst verdict (summary + up to 3 claims + recommendation) ran to ~1086
@@ -68,8 +71,15 @@ class LlmNotConfigured(LlmError):
 # ---------------------------------------------------------------------------
 
 
+def _env_api_key() -> str:
+    return (os.environ.get("SOC_LLM_API_KEY") or "").strip()
+
+
 def get_config(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Return the ``llm_config`` row with normalized types."""
+    """Return the ``llm_config`` row with normalized types.
+
+    ``api_key`` always comes from the environment, never from the row.
+    """
 
     row = conn.execute(
         "SELECT base_url, api_key, model, user_agent, temperature, max_tokens, "
@@ -79,7 +89,7 @@ def get_config(conn: sqlite3.Connection) -> dict[str, Any]:
     if row is None:
         return {
             "base_url": "",
-            "api_key": "",
+            "api_key": _env_api_key(),
             "model": "",
             "user_agent": DEFAULT_USER_AGENT,
             "temperature": 0.2,
@@ -93,7 +103,7 @@ def get_config(conn: sqlite3.Connection) -> dict[str, Any]:
         }
     return {
         "base_url": str(row["base_url"] or ""),
-        "api_key": str(row["api_key"] or ""),
+        "api_key": _env_api_key(),
         "model": str(row["model"] or ""),
         "user_agent": str(row["user_agent"] or DEFAULT_USER_AGENT),
         "temperature": float(row["temperature"]),
@@ -181,18 +191,15 @@ def save_config(
 ) -> dict[str, Any]:
     """Validate and persist a config patch.
 
-    Blank ``api_key`` keeps the stored one; the sentinel ``-`` clears it.
+    Any ``api_key`` in the patch is ignored: the key is owned by the
+    ``SOC_LLM_API_KEY`` environment variable and the column stays blank.
     Returns the masked stored config.
     """
 
     normalized = _validate_patch(patch)
-    api_key_patch = normalized.get("api_key")
-    if api_key_patch == "":
-        normalized.pop("api_key")
-    elif api_key_patch == "-":
-        normalized["api_key"] = ""
+    normalized.pop("api_key", None)
     current = get_config(conn)
-    merged = {**current, **normalized}
+    merged = {**current, **normalized, "api_key": ""}
     conn.execute(
         "INSERT INTO llm_config (id, base_url, api_key, model, user_agent, "
         "temperature, max_tokens, timeout_seconds, json_mode, analysis_mode, "
@@ -380,7 +387,7 @@ def analyze_case(
     """Ask the model for a JSON verdict and validate minimal required keys.
 
     Performs at most one repair round-trip when the output is not valid JSON
-    or misses a required key (mirroring the ``app_w6`` agent repair loop).  A
+    or misses a required key (mirroring the ``soc_agent`` agent repair loop).  A
     response cut off by ``max_tokens`` (``finish_reason="length"``) is retried
     once with a doubled budget and a compactness instruction, because resending
     the same prompt at the same cap would truncate identically.

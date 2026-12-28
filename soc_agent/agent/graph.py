@@ -26,7 +26,7 @@ from .recovery import mark_needs_human
 from .state import AgentState
 from .tools import ToolGateway
 
-logger = logging.getLogger("soc_agent.w6.agent.graph")
+logger = logging.getLogger("soc_agent.agent.graph")
 
 
 def build_graph(

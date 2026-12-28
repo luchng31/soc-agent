@@ -1,4 +1,4 @@
-"""Read-model serializers for the local SOC-Agent HTTP app.
+"""Read-model serializers for the local soc-agent HTTP app.
 
 The wire shapes follow ``openapi.yaml`` and ``schemas/*.schema.json``.  The
 SQLite mirror stores a few JSON columns as text; this module is the single
@@ -12,8 +12,8 @@ import json
 import sqlite3
 from typing import Any
 
-from .actions import action_dict, list_actions
-from .server import (
+from soc_agent.domain.actions import list_actions
+from soc_agent.core import (
     ZERO_HASH,
     canonical_json,
     case_dict,

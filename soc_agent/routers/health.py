@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import PlainTextResponse
 
-from app_bare import server as core
+from soc_agent import core
 
 from ..auth import (
     SESSION_COOKIE,
@@ -31,6 +32,7 @@ from ..schemas import SessionLoginIn
 from ..services import Services
 from ..services import opa
 
+logger = logging.getLogger("soc_agent.health")
 router = APIRouter(tags=["health"])
 
 
@@ -51,7 +53,10 @@ def create_auth_session(
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     if settings.auth_mode == "password":
-        if not settings.human_username or not settings.human_password_hash:
+        if not (
+            settings.human_users
+            or (settings.human_username and settings.human_password_hash)
+        ):
             raise ApiError(503, "LOGIN_NOT_CONFIGURED", "human login is not configured")
         if not payload.username or not payload.password:
             raise ApiError(401, "UNAUTHORIZED", "invalid username or password")
@@ -94,8 +99,12 @@ def auth_config(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
     return {
         "mode": settings.auth_mode,
         "password_login": bool(
-            settings.auth_mode == "password" and settings.human_username
+            settings.auth_mode == "password"
+            and (settings.human_users or settings.human_username)
         ),
+        "agent": True,
+        "case_ops": True,
+        "fp_registry": True,
         "session_cookie": SESSION_COOKIE,
         "session_ttl_seconds": settings.session_ttl_seconds,
         "oidc": (
@@ -129,14 +138,15 @@ def healthz(
     try:
         with connection(settings) as conn:
             conn.execute("SELECT 1").fetchone()
-    except Exception as exc:
+    except Exception:
+        logger.exception("healthz database check failed")
         response.status_code = 503
         return {
             "status": "error",
             "version": settings.version,
             "time": core.now_iso(),
             "db": "error",
-            "error": str(exc),
+            "error": "database unavailable",
         }
     return {
         "status": "ok",

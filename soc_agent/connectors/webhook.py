@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Mapping
 
-from app_bare import server as core
+from soc_agent import core
 
 from .base import (
     ConnectorConfigError,

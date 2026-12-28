@@ -6,8 +6,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app_bare import cev
-from app_bare import evidence as evidence_mod
+from soc_agent.domain import cev
+from soc_agent.domain import evidence as evidence_mod
 
 from ...config import Settings
 from ..budget import Budget, BudgetExceeded

@@ -8,18 +8,19 @@ from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, Request
 
-from app_bare import actions
-from app_bare import api_views
-from app_bare import firewall
-from app_bare import fp_registry
-from app_bare import rta
-from app_bare import server as core
+from soc_agent.domain import actions
+from soc_agent.domain import api_views
+from soc_agent.execution import firewall
+from soc_agent.domain import fp_registry
+from soc_agent.domain import responder
+from soc_agent.domain import rta
+from soc_agent import core
 
 from ..auth import (
     Identity,
-    require_analyst,
     require_approver,
     require_executor,
+    require_permission,
     require_read,
 )
 from ..config import Settings
@@ -31,6 +32,7 @@ from ..deps import (
     trace_id as trace_id_dependency,
 )
 from ..errors import ApiError
+from ..execution import ActuationRequest
 from ..jobs import sync_case_safe
 from ..schemas import (
     ActionApproveIn,
@@ -43,7 +45,7 @@ from ..services import Services
 from ..services import opa
 from ..services.opa import OpaUnavailable
 
-logger = logging.getLogger("soc_agent.w6.actions")
+logger = logging.getLogger("soc_agent.actions")
 router = APIRouter(tags=["actions"])
 
 
@@ -129,18 +131,255 @@ def _opa_guard(
         return None
 
 
+def _sync_case_status(
+    conn: Any,
+    item: dict[str, Any],
+    trace_id: str,
+    actor: str,
+    *,
+    decision: str = "",
+) -> None:
+    """Mirror action state into the case lifecycle, like the bare handler."""
+
+    action_status = str(item.get("status") or "")
+    target: str | None = None
+    trigger = "action"
+    if decision == "rejected":
+        target, trigger = "investigating", "approval_rejected"
+    elif action_status == "pending_approval":
+        target, trigger = "awaiting_approval", "action_proposed"
+    elif action_status == "executed":
+        target, trigger = "contained", "execute"
+    elif action_status == "failed":
+        target, trigger = "investigating", "execute_failed"
+    elif action_status == "blocked_by_policy":
+        target, trigger = "investigating", "action_blocked"
+    elif action_status == "rolled_back":
+        target, trigger = "investigating", "rollback"
+    if target:
+        responder.set_case_status(
+            conn,
+            str(item["case_id"]),
+            target,
+            trace_id,
+            actor,
+            trigger,
+        )
+
+
+def _actuation_request(
+    item: dict[str, Any], trace_id: str, *, dry_run: bool = False
+) -> ActuationRequest:
+    return ActuationRequest(
+        action_id=str(item["action_id"]),
+        action_type=str(item.get("action_type") or ""),
+        target=dict(item.get("target") or {}),
+        params=dict(item.get("params") or {}),
+        case_id=str(item.get("case_id") or ""),
+        trace_id=trace_id,
+        ttl_seconds=900,
+        idempotency_key=str(item.get("idempotency_key") or ""),
+        dry_run=dry_run,
+    )
+
+
+def _actuate_item(
+    services: Services,
+    item: dict[str, Any],
+    trace_id: str,
+    *,
+    rollback: bool = False,
+    dry_run: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Run the real-world side effect for an action.
+
+    Returns ``(payload, ok)``. When no actuator can serve the action type
+    (no gateway configured and not a local ``block_ip``), the payload
+    reports the failure explicitly so the caller never records a
+    phantom execution.
+    """
+    if services.execution.mode == "gateway":
+        request = _actuation_request(item, trace_id, dry_run=dry_run)
+        if rollback:
+            result = services.execution.rollback(request)
+        else:
+            result = services.execution.apply(request)
+        return result.to_payload(), bool(result.ok)
+    if item.get("action_type") == "block_ip":
+        func = firewall.actuate_unblock if rollback else firewall.actuate_block
+        result = func(
+            action_id=item["action_id"],
+            target=item.get("target"),
+            case_id=item["case_id"],
+            trace_id=trace_id,
+        )
+        return firewall.result_payload(result), bool(result.get("ok"))
+    return (
+        {
+            "ok": False,
+            "adapter": "none",
+            "mode": "unconfigured",
+            "action_id": item["action_id"],
+            "target": dict(item.get("target") or {}),
+            "ttl_seconds": 0,
+            "external_id": None,
+            "error": "unsupported_action_without_gateway",
+            "details": {"action_type": item.get("action_type")},
+        },
+        False,
+    )
+
+
+def _mark_action_failed(
+    conn: Any,
+    item: dict[str, Any],
+    trace_id: str,
+    actor: str,
+    result_payload: dict[str, Any],
+    error_text: str,
+) -> dict[str, Any]:
+    conn.execute(
+        "UPDATE actions SET status = 'failed', error = ?, executed_at = NULL,"
+        " dry_run = ?, updated_at = ? WHERE action_id = ?",
+        (
+            error_text[:2000],
+            core.canonical_json({"requested": False}),
+            core.now_iso(),
+            item["action_id"],
+        ),
+    )
+    core.append_audit(
+        conn,
+        item["case_id"],
+        trace_id,
+        actor,
+        "action.actuated_failed",
+        result_payload,
+    )
+    refreshed = actions.get_action(conn, item["action_id"])
+    return refreshed if refreshed is not None else item
+
+
+def _perform_execution(
+    conn: Any,
+    services: Services,
+    item: dict[str, Any],
+    trace_id: str,
+    actor: str,
+    policy_decision: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Execute an approved action: actuate for real first, then record.
+
+    A dry-run pre-check runs the full domain authorization without
+    persisting execution, so a policy denial never actuates. Only after
+    the external side effect succeeds is the action marked executed;
+    an actuation failure marks it failed (retryable) and never leaves a
+    phantom ``executed`` row behind.
+    """
+    actions.execute_action(
+        conn,
+        item["action_id"],
+        actor=actor,
+        trace_id=trace_id,
+        dry_run=True,
+        policy_decision=policy_decision,
+    )
+    result_payload, ok = _actuate_item(services, item, trace_id)
+    if result_payload is not None and not ok:
+        error_text = str(result_payload.get("error") or "actuation_failed")
+        return _mark_action_failed(
+            conn, item, trace_id, actor, result_payload, error_text
+        )
+    executed = actions.execute_action(
+        conn,
+        item["action_id"],
+        actor=actor,
+        trace_id=trace_id,
+        dry_run=False,
+        policy_decision=policy_decision,
+    )
+    if result_payload is not None:
+        core.append_audit(
+            conn,
+            item["case_id"],
+            trace_id,
+            actor,
+            "action.actuated",
+            result_payload,
+        )
+    return executed
+
+
+def _actuate_executed_item(
+    conn: Any,
+    services: Services,
+    item: dict[str, Any] | None,
+    trace_id: str,
+    actor: str,
+) -> dict[str, Any] | None:
+    """Actuate an already-executed (domain auto-execute) item.
+
+    Used by proposal paths where the domain layer records execution
+    before this router layer can actuate. On actuation failure the item
+    is marked failed instead of staying phantom-executed.
+    """
+    if item is None or item.get("status") != "executed" or item.get("deduplicated"):
+        return item
+    result_payload, ok = _actuate_item(services, item, trace_id)
+    if result_payload is None:
+        return item
+    if ok:
+        core.append_audit(
+            conn,
+            item["case_id"],
+            trace_id,
+            actor,
+            "action.actuated",
+            result_payload,
+        )
+        return item
+    error_text = str(result_payload.get("error") or "actuation_failed")
+    return _mark_action_failed(
+        conn, item, trace_id, actor, result_payload, error_text
+    )
+
+
+def policy_guard_for(settings: Settings):
+    """Adapt ``_opa_guard`` to the callback signature used by domain modules."""
+
+    def guard(
+        operation: str,
+        action: Any,
+        claim: Any,
+        case: Any,
+        approval: Any,
+    ) -> dict[str, Any] | None:
+        return _opa_guard(
+            settings,
+            operation,
+            action,
+            claim,
+            case,
+            approval,
+            str((action or {}).get("risk_tier") or ""),
+        )
+
+    return guard
+
+
 @router.post("/v1/cases/{case_id}/actions/natural-language", status_code=201)
 def propose_natural_language_action(
     case_id: str,
     payload: NaturalLanguageActionIn,
-    identity: Identity = Depends(require_analyst),
+    identity: Identity = Depends(require_permission("action:propose")),
     trace_id: str = Depends(trace_id_dependency),
+    settings: Settings = Depends(get_settings),
     services: Services = Depends(get_services),
     conn: Any = Depends(get_db),
 ) -> dict[str, Any]:
     case_id = _parse_uuid(case_id, "case_id")
-    from app_bare import llm as bare_llm
-    from app_bare import responder as responder_module
+    from soc_agent.domain import llm_config as bare_llm
+    from soc_agent.domain import responder as responder_module
 
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -149,7 +388,12 @@ def propose_natural_language_action(
             raise ApiError(404, "NOT_FOUND", "case not found")
         try:
             item = responder_module.propose_from_instruction(
-                conn, case_id, trace_id, payload.text, instructed_by=identity.actor_id
+                conn,
+                case_id,
+                trace_id,
+                payload.text,
+                instructed_by=identity.actor_id,
+                policy_guard=policy_guard_for(settings),
             )
         except responder_module.InstructionError as exc:
             conn.execute("ROLLBACK")
@@ -162,6 +406,10 @@ def propose_natural_language_action(
             raise ApiError(502, "PLATFORM_UNAVAILABLE", str(exc)) from exc
         conn.execute("COMMIT")
     except ApiError:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
         raise
     except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
         try:
@@ -169,6 +417,12 @@ def propose_natural_language_action(
         except Exception:
             pass
         _raise_action_error(exc)
+    item = _actuate_executed_item(
+        conn, services, item, trace_id, identity.actor_id
+    )
+    assert item is not None
+    if item.get("status") == "failed":
+        _sync_case_status(conn, item, trace_id, identity.actor_id)
     sync_case_safe(services, conn, case_id)
     return {
         "case_id": case_id,
@@ -182,7 +436,7 @@ def propose_action(
     case_id: str,
     payload: ActionProposeIn,
     request: Request,
-    identity: Identity = Depends(require_analyst),
+    identity: Identity = Depends(require_permission("action:propose")),
     trace_id: str = Depends(trace_id_dependency),
     settings: Settings = Depends(get_settings),
     services: Services = Depends(get_services),
@@ -232,12 +486,11 @@ def propose_action(
             spec,
             trace_id,
             policy_decision=policy_decision,
-            auto_execute=not settings.opa_enabled,
+            auto_execute=False,
         )
         policy = item.get("policy") or {}
         if (
-            settings.opa_enabled
-            and item.get("status") == "approved"
+            item.get("status") == "approved"
             and item.get("risk_tier") == "L2"
             and policy.get("reason") == "l2_auto_evidence_groups"
         ):
@@ -250,12 +503,13 @@ def propose_action(
                 item.get("approval"),
                 "L2",
             )
-            item = actions.execute_action(
+            item = _perform_execution(
                 conn,
-                item["action_id"],
-                actor=identity.actor_id,
-                trace_id=trace_id,
-                policy_decision=execute_policy,
+                services,
+                item,
+                trace_id,
+                identity.actor_id,
+                execute_policy,
             )
     except (
         actions.ActionError,
@@ -263,6 +517,7 @@ def propose_action(
         ValueError,
     ) as exc:
         _raise_action_error(exc)
+    _sync_case_status(conn, item, trace_id, identity.actor_id)
     sync_case_safe(services, conn, case_id)
     return api_views.action_public(item)
 
@@ -300,7 +555,6 @@ def approve_action(
             evidence_snapshot_hash=payload.evidence_snapshot_hash,
             reason=payload.reason,
             trace_id=trace_id,
-            super_admin=identity.is_super,
         )
         if payload.decision == "rejected" and payload.false_positive_registration:
             approval = item.get("approval") or {}
@@ -324,6 +578,10 @@ def approve_action(
         ValueError,
     ) as exc:
         _raise_action_error(exc)
+    if payload.decision == "rejected":
+        _sync_case_status(
+            conn, item, trace_id, identity.actor_id, decision="rejected"
+        )
     sync_case_safe(services, conn, item["case_id"])
     public = api_views.action_public(item)
     if fp_verdict_id is not None:
@@ -353,57 +611,26 @@ def execute_action(
         str(item["risk_tier"]),
     )
     try:
-        item = actions.execute_action(
-            conn,
-            action_id,
-            actor=identity.actor_id,
-            trace_id=trace_id,
-            dry_run=payload.dry_run,
-            policy_decision=policy_decision,
-        )
-        if item.get("action_type") == "block_ip" and not item.get("dry_run_only"):
-            result = firewall.actuate_block(
-                action_id=item["action_id"],
-                target=item.get("target"),
-                case_id=item["case_id"],
+        if payload.dry_run:
+            item = actions.execute_action(
+                conn,
+                action_id,
+                actor=identity.actor_id,
                 trace_id=trace_id,
+                dry_run=True,
+                policy_decision=policy_decision,
             )
-            result_payload = firewall.result_payload(result)
-            if result.get("ok"):
-                core.append_audit(
-                    conn,
-                    item["case_id"],
-                    trace_id,
-                    identity.actor_id,
-                    "action.actuated",
-                    result_payload,
-                )
-            else:
-                error_text = str(
-                    result.get("error") or "firewall_actuation_failed"
-                )[:2000]
-                conn.execute(
-                    "UPDATE actions SET status = 'failed', updated_at = ?, "
-                    " error = ? WHERE action_id = ?",
-                    (core.now_iso(), error_text, item["action_id"]),
-                )
-                core.append_audit(
-                    conn,
-                    item["case_id"],
-                    trace_id,
-                    identity.actor_id,
-                    "action.actuated_failed",
-                    result_payload,
-                )
-                refreshed = actions.get_action(conn, item["action_id"])
-                if refreshed is not None:
-                    item = refreshed
+        else:
+            item = _perform_execution(
+                conn, services, item, trace_id, identity.actor_id, policy_decision
+            )
     except (
         actions.ActionError,
         sqlite3.IntegrityError,
         ValueError,
     ) as exc:
         _raise_action_error(exc)
+    _sync_case_status(conn, item, trace_id, identity.actor_id)
     sync_case_safe(services, conn, item["case_id"])
     return api_views.action_public(item)
 
@@ -422,34 +649,38 @@ def rollback_action(
     key = idempotency_key_dependency(
         request, body_value=payload.idempotency_key
     )
+    item, case, _claim = _action_context(conn, action_id)
+    already_rolled_back = (
+        item.get("status") == "rolled_back" and item.get("rollback_key") == key
+    )
     try:
-        item = actions.rollback_action(
-            conn,
-            action_id,
-            actor=identity.actor_id,
-            reason=payload.reason,
-            idempotency_key=key,
-            trace_id=trace_id,
-        )
-        if item.get("action_type") == "block_ip" and not item.get("deduplicated"):
-            result = firewall.actuate_unblock(
-                action_id=item["action_id"],
-                target=item.get("target"),
-                case_id=item["case_id"],
-                trace_id=trace_id,
-            )
-            result_payload = firewall.result_payload(result)
-            if result.get("ok"):
-                result_payload["note"] = "unblock"
-                core.append_audit(
-                    conn,
-                    item["case_id"],
-                    trace_id,
-                    identity.actor_id,
-                    "action.actuated",
-                    result_payload,
+        result_payload: dict[str, Any] | None = None
+        if not already_rolled_back:
+            if str(case["status"]) == "closed":
+                raise ApiError(409, "CONFLICT", "case is closed")
+            if item.get("status") not in {"executed", "failed"}:
+                raise ApiError(
+                    409,
+                    "CONFLICT",
+                    f"action {action_id} is {item.get('status')},"
+                    " not executable/rollbackable",
                 )
-            else:
+            if not item.get("rollback_plan"):
+                raise ApiError(
+                    409, "CONFLICT", f"action {action_id} has no rollback plan"
+                )
+            result_payload, result_ok = _actuate_item(
+                services, item, trace_id, rollback=True
+            )
+            if result_payload is not None and not result_ok:
+                error_text = str(
+                    result_payload.get("error") or "unblock_failed"
+                )[:2000]
+                conn.execute(
+                    "UPDATE actions SET error = ?, updated_at = ?"
+                    " WHERE action_id = ?",
+                    (error_text, core.now_iso(), item["action_id"]),
+                )
                 core.append_audit(
                     conn,
                     item["case_id"],
@@ -458,11 +689,36 @@ def rollback_action(
                     "action.unblocked_failed",
                     result_payload,
                 )
+                refreshed = actions.get_action(conn, item["action_id"])
+                if refreshed is not None:
+                    item = refreshed
+                _sync_case_status(conn, item, trace_id, identity.actor_id)
+                sync_case_safe(services, conn, item["case_id"])
+                return api_views.action_public(item)
+        item = actions.rollback_action(
+            conn,
+            action_id,
+            actor=identity.actor_id,
+            reason=payload.reason,
+            idempotency_key=key,
+            trace_id=trace_id,
+        )
+        if result_payload is not None and not item.get("deduplicated"):
+            result_payload["note"] = "rollback"
+            core.append_audit(
+                conn,
+                item["case_id"],
+                trace_id,
+                identity.actor_id,
+                "action.actuated",
+                result_payload,
+            )
     except (
         actions.ActionError,
         sqlite3.IntegrityError,
         ValueError,
     ) as exc:
         _raise_action_error(exc)
+    _sync_case_status(conn, item, trace_id, identity.actor_id)
     sync_case_safe(services, conn, item["case_id"])
     return api_views.action_public(item)

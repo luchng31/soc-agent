@@ -17,9 +17,9 @@ import json
 import sqlite3
 from typing import Any
 
-from . import actions
-from .evidence import entity_key
-from .server import append_audit, now_iso
+from soc_agent.domain import actions
+from soc_agent.domain.evidence import entity_key
+from soc_agent.core import append_audit, now_iso
 
 RESPONDER_AGENT = "responder"
 
@@ -129,6 +129,7 @@ def propose_from_investigation(
     case_id: str,
     trace_id: str,
     actor: str = "agent:responder",
+    policy_guard: Any | None = None,
 ) -> dict[str, Any] | None:
     """Propose the model-recommended action, if any, and advance case status.
 
@@ -194,7 +195,9 @@ def propose_from_investigation(
         "idempotency_key": f"agent-respond:{case_id}:{trace_id}",
     }
     try:
-        item = actions.propose_action(conn, case_id, spec, trace_id)
+        item = actions.propose_action(
+            conn, case_id, spec, trace_id, policy_guard=policy_guard
+        )
     except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:
         append_audit(
             conn,
@@ -218,6 +221,7 @@ def propose_from_investigation(
                 str(item["action_id"]),
                 actor=actor,
                 trace_id=trace_id,
+                policy_guard=policy_guard,
             )
             item = executed
             set_case_status(conn, case_id, "contained", trace_id, actor, "agent_auto_execute")
@@ -294,6 +298,7 @@ def propose_from_instruction(
     trace_id: str,
     text: str,
     instructed_by: str = "",
+    policy_guard: Any | None = None,
 ) -> dict[str, Any]:
     """Turn a natural-language operator instruction into an agent proposal.
 
@@ -303,7 +308,7 @@ def propose_from_instruction(
     RTA propose/execute path as model-recommended actions.
     """
 
-    from . import llm as llm_module
+    from soc_agent.domain import llm_config as llm_module
 
     instruction = text.strip()
     if not instruction:
@@ -368,7 +373,9 @@ def propose_from_instruction(
         "requested_by": "agent:responder",
         "idempotency_key": f"agent-instruct:{case_id}:{trace_id}",
     }
-    item = actions.propose_action(conn, case_id, spec, trace_id)
+    item = actions.propose_action(
+        conn, case_id, spec, trace_id, policy_guard=policy_guard
+    )
     status = str(item.get("status") or "")
     if status == "pending_approval":
         set_case_status(
@@ -381,6 +388,7 @@ def propose_from_instruction(
                 str(item["action_id"]),
                 actor="agent:responder",
                 trace_id=trace_id,
+                policy_guard=policy_guard,
             )
             set_case_status(conn, case_id, "contained", trace_id, "agent:responder", "agent_instruction_execute")
         except (actions.ActionError, sqlite3.IntegrityError, ValueError) as exc:

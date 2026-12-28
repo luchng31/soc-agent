@@ -1,15 +1,16 @@
 """Runtime configuration for the target stack.
 
-The dependency-free ``app_bare`` slice reads a small number of environment
-variables at import time.  The target stack keeps that behaviour for the research mirror but
-adds one explicit settings object so the API, worker and migration job resolve
-the same PostgreSQL, Neo4j, Redis, MinIO and OPA endpoints.
+Settings are resolved once from the environment into one explicit object so
+the API, worker and migration job resolve the same PostgreSQL, Neo4j, Redis,
+MinIO and OPA endpoints; the SQLite research mirror keeps local contract
+tests dependency-free.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import socket
@@ -53,16 +54,69 @@ def _csv(name: str, default: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
+def _hash_password(password: str) -> tuple[bytes, bytes]:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, 200_000
+    )
+    return salt, digest
+
+
+def _verify_password(
+    username: str, password: str, expected_user: str, salt: bytes, digest: bytes
+) -> bool:
+    if not expected_user or not digest:
+        return False
+    if not hmac.compare_digest(username.strip(), expected_user):
+        return False
+    candidate = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, 200_000
+    )
+    return hmac.compare_digest(candidate, digest)
+
+
+_HUMAN_ROLES = frozenset({"analyst", "approver", "admin", "service"})
+
+
+def _parse_human_users(
+    raw: str,
+) -> tuple[tuple[str, bytes, bytes, str], ...]:
+    if not raw.strip():
+        return ()
+    try:
+        entries = json.loads(raw)
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(entries, list):
+        return ()
+    users: list[tuple[str, bytes, bytes, str]] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        username = str(entry.get("username") or "").strip()
+        password = str(entry.get("password") or "")
+        role = str(entry.get("role") or "analyst").strip().lower()
+        if not username or not password or username in seen:
+            continue
+        if role not in _HUMAN_ROLES:
+            role = "analyst"
+        seen.add(username)
+        salt, digest = _hash_password(password)
+        users.append((username, salt, digest, role))
+    return tuple(users)
+
+
 @dataclass(frozen=True)
 class Settings:
     """All runtime knobs in one immutable object.
 
-    Defaults are deliberately lab-safe: SQLite fallback, static dual-role
-    tokens, and optional services.  Compose overrides every endpoint and turns
-    the external services on.
+    Secrets have no defaults: an unset token or password disables that
+    credential instead of falling back to a published value.  Compose
+    overrides every endpoint and turns the external services on.
     """
 
-    app_name: str = "SOC-Agent target stack"
+    app_name: str = "soc-agent target stack"
     version: str = "0.6.0"
     env: str = "dev"
     host: str = "0.0.0.0"
@@ -76,13 +130,14 @@ class Settings:
     human_username: str = ""
     human_password_salt: bytes = b""
     human_password_hash: bytes = b""
+    human_users: tuple[tuple[str, bytes, bytes, str], ...] = ()
     super_username: str = ""
     super_password_salt: bytes = b""
     super_password_hash: bytes = b""
-    analyst_token: str = "bare-analyst-alpha7"
-    approver_token: str = "bare-approver-beta3"
-    admin_token: str = "bare-admin-gamma9"
-    service_token: str = "bare-service-delta4"
+    analyst_token: str = ""
+    approver_token: str = ""
+    admin_token: str = ""
+    service_token: str = ""
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_issuer: str = ""
@@ -99,13 +154,13 @@ class Settings:
 
     session_secret: str = ""
     session_ttl_seconds: int = 8 * 3600
-    session_cookie_secure: bool = False
+    session_cookie_secure: bool = True
     rate_limit_per_minute: int = 120
     rate_limit_login_per_minute: int = 10
 
     cors_origins: tuple[str, ...] = field(default_factory=tuple)
 
-    execution_mode: str = "simulated"  # simulated | gateway
+    execution_mode: str = "gateway"
     execution_gateway_url: str = ""
     execution_gateway_token: str = ""
     execution_gateway_hmac_secret: str = ""
@@ -119,7 +174,7 @@ class Settings:
     neo4j_enabled: bool = False
     neo4j_uri: str = "bolt://127.0.0.1:7687"
     neo4j_user: str = "neo4j"
-    neo4j_password: str = "socagent"
+    neo4j_password: str = ""
     neo4j_database: str = "neo4j"
 
     redis_enabled: bool = False
@@ -139,8 +194,8 @@ class Settings:
 
     minio_enabled: bool = False
     minio_endpoint: str = "127.0.0.1:9000"
-    minio_access_key: str = "socagent"
-    minio_secret_key: str = "socagent-secret"
+    minio_access_key: str = "soc-agent"
+    minio_secret_key: str = ""
     minio_secure: bool = False
     minio_bucket: str = "soc-raw"
     minio_report_bucket: str = "soc-reports"
@@ -170,50 +225,57 @@ class Settings:
     agent_max_reinvestigations: int = 1
 
     def verify_human_password(self, username: str, password: str) -> bool:
-        if not self.human_username or not self.human_password_hash:
-            return False
-        if not hmac.compare_digest(username.strip(), self.human_username):
-            return False
-        candidate = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), self.human_password_salt, 200_000
-        )
-        return hmac.compare_digest(candidate, self.human_password_hash)
+        return self.human_identity(username, password) is not None
+
+    def human_identity(
+        self, username: str, password: str
+    ) -> tuple[str, str] | None:
+        for user, salt, digest, role in self.human_users:
+            if _verify_password(username, password, user, salt, digest):
+                return user, role
+        if _verify_password(
+            username,
+            password,
+            self.human_username,
+            self.human_password_salt,
+            self.human_password_hash,
+        ):
+            return self.human_username, "analyst"
+        return None
 
     def verify_super_password(self, username: str, password: str) -> bool:
-        if not self.super_username or not self.super_password_hash:
-            return False
-        if not hmac.compare_digest(username.strip(), self.super_username):
-            return False
-        candidate = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), self.super_password_salt, 200_000
+        return _verify_password(
+            username,
+            password,
+            self.super_username,
+            self.super_password_salt,
+            self.super_password_hash,
         )
-        return hmac.compare_digest(candidate, self.super_password_hash)
 
     @classmethod
     def from_env(cls) -> "Settings":
         human_username = _env("SOC_HUMAN_USERNAME")
         human_password = os.environ.get("SOC_HUMAN_PASSWORD", "")
         if human_username and human_password:
-            human_password_salt = secrets.token_bytes(16)
-            human_password_hash = hashlib.pbkdf2_hmac(
-                "sha256", human_password.encode("utf-8"), human_password_salt, 200_000
+            human_password_salt, human_password_hash = _hash_password(
+                human_password
             )
         else:
             human_password_salt = b""
             human_password_hash = b""
+        human_users = _parse_human_users(_env("SOC_HUMAN_USERS_JSON"))
         super_username = _env("SOC_SUPER_USERNAME")
         super_password = os.environ.get("SOC_SUPER_PASSWORD", "")
         if super_username and super_password:
-            super_password_salt = secrets.token_bytes(16)
-            super_password_hash = hashlib.pbkdf2_hmac(
-                "sha256", super_password.encode("utf-8"), super_password_salt, 200_000
+            super_password_salt, super_password_hash = _hash_password(
+                super_password
             )
         else:
             super_password_salt = b""
             super_password_hash = b""
         llm_timeout = _float("SOC_LLM_TIMEOUT", 120.0)
         return cls(
-            app_name=_env("SOC_APP_NAME", "SOC-Agent target stack"),
+            app_name=_env("SOC_APP_NAME", "soc-agent target stack"),
             version=_env("SOC_APP_VERSION", "0.6.0"),
             env=_env("SOC_ENV", _env("APP_ENV", "dev")),
             host=_env("SOC_HOST", "0.0.0.0"),
@@ -225,13 +287,14 @@ class Settings:
             human_username=human_username,
             human_password_salt=human_password_salt,
             human_password_hash=human_password_hash,
+            human_users=human_users,
             super_username=super_username,
             super_password_salt=super_password_salt,
             super_password_hash=super_password_hash,
-            analyst_token=_env("SOC_ANALYST_TOKEN", "bare-analyst-alpha7"),
-            approver_token=_env("SOC_APPROVER_TOKEN", "bare-approver-beta3"),
-            admin_token=_env("SOC_ADMIN_TOKEN", "bare-admin-gamma9"),
-            service_token=_env("SOC_SERVICE_TOKEN", "bare-service-delta4"),
+            analyst_token=_env("SOC_ANALYST_TOKEN"),
+            approver_token=_env("SOC_APPROVER_TOKEN"),
+            admin_token=_env("SOC_ADMIN_TOKEN"),
+            service_token=_env("SOC_SERVICE_TOKEN"),
             jwt_secret=_env("SOC_JWT_SECRET"),
             jwt_algorithm=_env("SOC_JWT_ALGORITHM", "HS256"),
             jwt_issuer=_env("SOC_JWT_ISSUER"),
@@ -246,13 +309,13 @@ class Settings:
             oidc_hs256_secret=_env("SOC_OIDC_HS256_SECRET"),
             session_secret=_env("SOC_SESSION_SECRET"),
             session_ttl_seconds=_int("SOC_SESSION_TTL_SECONDS", 8 * 3600),
-            session_cookie_secure=_bool("SOC_SESSION_COOKIE_SECURE", False),
+            session_cookie_secure=_bool("SOC_SESSION_COOKIE_SECURE", True),
             rate_limit_per_minute=_int("SOC_RATE_LIMIT_PER_MINUTE", 120),
             rate_limit_login_per_minute=_int(
                 "SOC_RATE_LIMIT_LOGIN_PER_MINUTE", 10
             ),
             cors_origins=_csv("SOC_CORS_ORIGINS", ""),
-            execution_mode=_env("SOC_EXECUTION_MODE", "simulated").lower(),
+            execution_mode=_env("SOC_EXECUTION_MODE", "gateway").lower(),
             execution_gateway_url=_env("SOC_EXECUTION_GATEWAY_URL"),
             execution_gateway_token=_env("SOC_EXECUTION_GATEWAY_TOKEN"),
             execution_gateway_hmac_secret=_env(
@@ -272,7 +335,7 @@ class Settings:
             neo4j_enabled=_bool("SOC_NEO4J_ENABLED", False),
             neo4j_uri=_env("SOC_NEO4J_URI", "bolt://127.0.0.1:7687"),
             neo4j_user=_env("SOC_NEO4J_USER", "neo4j"),
-            neo4j_password=_env("SOC_NEO4J_PASSWORD", "socagent"),
+            neo4j_password=_env("SOC_NEO4J_PASSWORD"),
             neo4j_database=_env("SOC_NEO4J_DATABASE", "neo4j"),
             redis_enabled=_bool("SOC_REDIS_ENABLED", False),
             redis_url=_env("SOC_REDIS_URL", "redis://127.0.0.1:6379/0"),
@@ -293,8 +356,8 @@ class Settings:
             worker_heartbeat_ttl=_int("SOC_WORKER_HEARTBEAT_TTL", 30),
             minio_enabled=_bool("SOC_MINIO_ENABLED", False),
             minio_endpoint=_env("SOC_MINIO_ENDPOINT", "127.0.0.1:9000"),
-            minio_access_key=_env("SOC_MINIO_ACCESS_KEY", "socagent"),
-            minio_secret_key=_env("SOC_MINIO_SECRET_KEY", "socagent-secret"),
+            minio_access_key=_env("SOC_MINIO_ACCESS_KEY", "soc-agent"),
+            minio_secret_key=_env("SOC_MINIO_SECRET_KEY"),
             minio_secure=_bool("SOC_MINIO_SECURE", False),
             minio_bucket=_env("SOC_MINIO_BUCKET", "soc-raw"),
             minio_report_bucket=_env("SOC_MINIO_REPORT_BUCKET", "soc-reports"),

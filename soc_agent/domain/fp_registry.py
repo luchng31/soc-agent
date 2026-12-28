@@ -33,9 +33,9 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
-from . import cev
-from .evidence import entity_key, parse_iso
-from .server import append_audit, canonical_json, now_iso
+from soc_agent.domain import cev
+from soc_agent.domain.evidence import entity_key, parse_iso
+from soc_agent.core import append_audit, canonical_json, now_iso
 
 MIN_TTL_SECONDS = 60
 MAX_TTL_SECONDS = 604800  # 7 days
@@ -154,13 +154,6 @@ def verdict_row_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def get_verdict(conn: sqlite3.Connection, verdict_id: str) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT * FROM fp_verdicts WHERE verdict_id = ?", (verdict_id,)
-    ).fetchone()
-    return verdict_row_dict(row) if row is not None else None
-
-
 def register_false_positive(
     conn: sqlite3.Connection,
     case_id: str,
@@ -170,7 +163,7 @@ def register_false_positive(
     reason: str,
     ttl_seconds: int,
     decided_at: str | None = None,
-    trace_id: str = "w5",
+    trace_id: str = "fp_registry",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Persist one human adjudication as registry verdict + trusted evidence.
@@ -387,29 +380,6 @@ def has_active_fp(
     return _active_verdict(conn, fp[0], case_id, now) is not None
 
 
-# Readability alias for call sites.
-active_hit = has_active_fp
-
-
-def match_fingerprint(
-    conn: sqlite3.Connection, case_id: str, now: datetime | None = None
-) -> dict[str, Any]:
-    """Fingerprint lookup for one case (no claim creation, no side effects)."""
-    now = _require_aware_now(now)
-    fp = fingerprint_of(conn, case_id)
-    if fp is None:
-        return {"hit": False}
-    fingerprint_hash, _material = fp
-    row = _active_verdict(conn, fingerprint_hash, case_id, now)
-    if row is None:
-        return {"hit": False, "fingerprint_hash": fingerprint_hash}
-    return {
-        "hit": True,
-        "verdict_id": row["verdict_id"],
-        "fingerprint_hash": fingerprint_hash,
-    }
-
-
 def _ensure_case_evidence(
     conn: sqlite3.Connection,
     case_id: str,
@@ -511,7 +481,7 @@ def _valid_claim_link(
 def check_case(
     conn: sqlite3.Connection,
     case_id: str,
-    trace_id: str = "w5",
+    trace_id: str = "fp_registry",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Materialize a registry hit as CEV evidence for this case (idempotent).
@@ -667,7 +637,7 @@ def revoke(
     verdict_id: str,
     approver: str,
     reason: str,
-    trace_id: str = "w5",
+    trace_id: str = "fp_registry",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Revoke one verdict (approver-only upstream).  Idempotent."""

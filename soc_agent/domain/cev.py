@@ -6,12 +6,11 @@ status; the status is derived from evidence links and explicit checks.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from typing import Any
 
-from .evidence import claim_bundle, decode_entity_refs, parse_iso
-from .server import append_audit, canonical_json, now_iso
+from soc_agent.domain.evidence import claim_bundle, decode_entity_refs, parse_iso
+from soc_agent.core import append_audit, canonical_json, now_iso
 
 HIGH_IMPACT_CLAIMS = {"impact", "attribution", "action_rationale"}
 EFFECTIVE_COUNTER_TRUST = {"trusted", "mixed", "derived"}

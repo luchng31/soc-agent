@@ -9,7 +9,7 @@ The evaluator is used at two points:
 * ``operation="propose"``: determine whether the action may be recorded and
   whether it is auto-approved or must wait for a human.
 * ``operation="execute"``: re-check the action, evidence snapshot and approval
-  immediately before the (simulated) executor runs.
+  immediately before the executor runs.
 
 L1 ``propose`` additionally requires at least
 ``SOC_L1_MIN_PLATFORM_GROUPS`` (default 2) distinct source groups among the
@@ -17,7 +17,7 @@ claim's supporting evidence, so a single corroborating platform source cannot
 drive a firewall-class action by itself.  L2 auto-containment uses the same
 independence idea via ``SOC_L2_MIN_PLATFORM_GROUPS`` (default 2); confidence is
 never an authorization input.  The caller assembles the claim's
-``platform_source_groups`` (see ``app_bare.actions``).
+``platform_source_groups`` (see ``soc_agent.domain.actions``).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
-from .evidence import parse_iso
+from soc_agent.domain.evidence import parse_iso
 
 READ_ONLY_ACTIONS = frozenset(
     {
@@ -287,7 +287,7 @@ def authorize(
     """Authorize one propose/execute operation.
 
     The returned object is the policy decision only. Persistence and audit are
-    handled by ``app_bare.actions``.
+    handled by ``soc_agent.domain.actions``.
     """
     if operation not in {"propose", "execute"}:
         return _deny("invalid_operation")

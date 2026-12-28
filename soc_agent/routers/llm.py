@@ -1,6 +1,6 @@
 """Model configuration endpoints backing the 模型配置 panel.
 
-Persistence and validation live in ``app_bare.llm``; this router exposes them
+Persistence and validation live in ``soc_agent.domain.llm_config``; this router exposes them
 on the target-stack API with the masked-config contract used by the web UI.
 """
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from app_bare import llm as llm_module
+from soc_agent.domain import llm_config as llm_module
 
 from ..auth import Identity, require_analyst
 from ..deps import get_db

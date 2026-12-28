@@ -8,7 +8,6 @@ deployment can swap this for Celery/RQ without changing the API contract.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import Any
 
@@ -269,24 +268,6 @@ class InvestigationQueue:
             "worker_heartbeat": heartbeat,
         }
 
-    def status(self) -> dict[str, Any]:
-        client = self.connect()
-        if client is None:
-            return {"enabled": False}
-        return {
-            "enabled": True,
-            "stream": self.settings.queue_stream,
-            "group": self.settings.queue_group,
-            "depth": int(client.xlen(self.settings.queue_stream)),
-            "dlq_stream": self.settings.queue_dlq_stream,
-            "dlq_depth": int(client.xlen(self.settings.queue_dlq_stream)),
-        }
-
-
 def decode_message(fields: dict[str, str]) -> dict[str, str]:
     """Keep a single place for stream field decoding."""
     return {str(key): str(value) for key, value in fields.items()}
-
-
-def message_json(fields: dict[str, str]) -> str:
-    return json.dumps(fields, ensure_ascii=False, sort_keys=True)

@@ -52,8 +52,8 @@ SCENARIO_NAMES: dict[str, str] = {
     "phishing": "钓鱼邮件",
     "account-anomaly": "账号异常行为",
     "privilege-abuse": "越权/特权滥用",
-    # legacy demo scenario keeps its original id
-    "w4-excytin-incident-38": "ExCyTIn 演示场景",
+    # ExCyTIn sample scenario
+    "excytin-incident-38": "ExCyTIn 演示场景",
 }
 
 DEFAULT_SCENARIO = "other"
@@ -75,11 +75,3 @@ def classify_scenario(
         if any(needle in text for needle in needles):
             return scenario
     return DEFAULT_SCENARIO
-
-
-def scenario_name(scenario_id: str | None) -> str:
-    """Human-readable 中文名; unknown ids pass through unchanged."""
-
-    if not scenario_id:
-        return ""
-    return SCENARIO_NAMES.get(scenario_id, scenario_id)

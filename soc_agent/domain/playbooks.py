@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .server import BASE_DIR
+from soc_agent.core import BASE_DIR
 
 PLAYBOOK_DIR = BASE_DIR / "playbooks"
 REQUIRED_FIELDS = ("id", "name", "version", "match", "investigation", "response")

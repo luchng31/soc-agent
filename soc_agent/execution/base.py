@@ -97,36 +97,37 @@ class ActuatorRegistry:
         return sorted(self._actuators)
 
 
-class SimulatedActuator:
-    name = "simulated"
-    mode = "simulated"
+class UnconfiguredActuator:
+    """Placeholder used when no execution gateway is configured.
+
+    The application still starts, but every actuation attempt fails
+    explicitly instead of pretending to execute. ``block_ip`` actions
+    can still be served by the local firewall executor in this state.
+    """
+
+    name = "gateway"
+    mode = "unconfigured"
 
     def supports(self, action_type: str) -> bool:
-        return True
+        return False
 
-    def apply(self, request: ActuationRequest) -> ActuationResult:
+    def _failure(self, request: ActuationRequest) -> ActuationResult:
         return ActuationResult(
-            ok=True,
+            ok=False,
             adapter=self.name,
             mode=self.mode,
             action_id=request.action_id,
             target=dict(request.target),
             ttl_seconds=request.ttl_seconds,
-            external_id=f"simulated:{request.action_id}",
+            error="execution_gateway_not_configured",
             details={"dry_run": request.dry_run},
         )
 
+    def apply(self, request: ActuationRequest) -> ActuationResult:
+        return self._failure(request)
+
     def rollback(self, request: ActuationRequest) -> ActuationResult:
-        return ActuationResult(
-            ok=True,
-            adapter=self.name,
-            mode=self.mode,
-            action_id=request.action_id,
-            target=dict(request.target),
-            ttl_seconds=0,
-            external_id=f"simulated:{request.action_id}",
-            details={"rollback": True, "dry_run": request.dry_run},
-        )
+        return self._failure(request)
 
     def health(self) -> dict[str, Any]:
-        return {"status": "ok", "mode": self.mode}
+        return {"status": "error", "mode": self.mode}

@@ -1,8 +1,8 @@
-"""Optional SQLite/PostgreSQL DB-API facade for the bare app.
+"""Optional SQLite/PostgreSQL DB-API facade.
 
 SQLite remains the dependency-free local default.  PostgreSQL is selected only
 when an explicit ``postgresql://`` / ``postgres://`` URL is supplied (via
-``SOC_DB_URL`` or ``--db``).  The rest of ``app_bare`` keeps using the small
+``SOC_DB_URL`` or ``--db``).  The rest of domain code keeps using the small
 subset of the ``sqlite3`` API it already relies on: ``execute``,
 ``executescript``, ``fetchone``, ``fetchall``, ``in_transaction``, ``commit``
 and ``rollback``.
@@ -164,7 +164,7 @@ def _connect_postgres(url: str) -> "Connection":
 
 
 class Connection:
-    """Thin adapter that exposes the sqlite3 subset used by ``app_bare``."""
+    """Thin adapter that exposes the sqlite3 subset used by the domain layer."""
 
     def __init__(self, raw: Any, *, backend: str, pool: Any = None) -> None:
         self._raw = raw

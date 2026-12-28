@@ -23,6 +23,11 @@ class OpaUnavailable(RuntimeError):
 def _mapping(value: Any) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
+    if value is not None and hasattr(value, "keys"):
+        try:
+            return {key: value[key] for key in value.keys()}
+        except Exception:
+            return {}
     return {}
 
 

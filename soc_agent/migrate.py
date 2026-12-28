@@ -12,7 +12,7 @@ from . import db
 from .config import load_settings
 from .services import Services
 
-logger = logging.getLogger("soc_agent.w6.migrate")
+logger = logging.getLogger("soc_agent.migrate")
 
 
 def _retry(label: str, action: Callable[[], Any], attempts: int = 30) -> Any:
@@ -54,7 +54,7 @@ def main() -> int:
         _retry("minio buckets", services.objects.ensure_buckets)
         _retry("redis consumer group", services.queue.ensure_group)
         if settings.seed_demo:
-            from app_bare.app import seed_demo
+            from soc_agent.seed import seed_demo
 
             seed_demo(settings.db_target)
             logger.info("demo scenario seeded")

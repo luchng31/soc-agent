@@ -15,11 +15,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app_bare import server as core
-
 from . import db
 from .config import Settings, load_settings
 from .errors import ApiError, error_payload, install_error_handlers
+from .jobs import recover_stuck_investigations
 from .metrics import METRICS
 from .ratelimit import RateLimiter
 from .routers import actions, admin, agent, cases, fp, health, llm, playbooks
@@ -28,7 +27,7 @@ from .services.graph import GraphUnavailable
 from .services.object_store import ObjectStoreUnavailable
 from .services.queue import QueueUnavailable
 
-logger = logging.getLogger("soc_agent.w6.main")
+logger = logging.getLogger("soc_agent.main")
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 _TRACE_RE = re.compile(r"[^A-Za-z0-9._:-]")
@@ -56,11 +55,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     db.init_db(settings)
 
     if settings.seed_demo:
-        from app_bare.app import seed_demo
+        from soc_agent.seed import seed_demo
 
         seed_demo(settings.db_target)
 
     services: Services = app.state.services
+    if not services.queue.enabled:
+        def _recover() -> None:
+            recovered = recover_stuck_investigations(settings)
+            if recovered:
+                logger.warning(
+                    "released %d stuck investigating case(s) at startup",
+                    recovered,
+                )
+
+        _best_effort("stuck investigation recovery", _recover)
     _best_effort("neo4j constraints", services.graph.init_constraints)
     _best_effort("minio buckets", services.objects.ensure_buckets)
     _best_effort("redis consumer group", services.queue.ensure_group)
@@ -225,7 +234,7 @@ if __name__ == "__main__":  # pragma: no cover - uvicorn entry point
 
     settings = load_settings()
     uvicorn.run(
-        "app_w6.main:app",
+        "soc_agent.main:app",
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level,

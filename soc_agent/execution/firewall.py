@@ -1,16 +1,18 @@
-"""Opt-in firewall executor for ``block_ip`` actions.
+"""Local firewall executor for ``block_ip`` actions.
 
-The research prototype has always described its executor as simulated (see
-``app_bare/actions.py``).  This module keeps that default and adds two opt-in
-layers behind environment variables read *at call time* (never import time):
+Configuration is read *at call time* (never import time):
 
-* ``SOC_FIREWALL_MODE``: ``simulated`` (default), ``dry-run`` or ``iptables``.
+* ``SOC_FIREWALL_MODE``: ``iptables`` (default) or ``dry-run`` (builds and
+  audits the command without running it).  The legacy ``simulated`` value
+  is treated as ``iptables``: a block that was never applied must not be
+  reported as executed.
 * ``SOC_FIREWALL_BIN``: firewall binary, default ``iptables``.
 * ``SOC_FIREWALL_BAN_TTL_SECONDS``: default ``900``; ``0`` disables the
   automatic unblock timer.
 
-Only ``block_ip`` is wired to this module.  ``notify``, ``open_ticket`` and
-``quarantine_file`` remain simulated in v1.
+Only ``block_ip`` is wired to this module.  Every other action type must
+be served by the configured execution gateway; without one, execution
+fails instead of being simulated.
 
 Transaction boundary: an actuation runs *after* the SQLite transaction owned
 by ``actions.execute_action`` / ``actions.rollback_action`` has committed.
@@ -30,14 +32,14 @@ import threading
 from collections.abc import Mapping
 from typing import Any
 
-from . import server as core
+from soc_agent import core
 
-DEFAULT_MODE = "simulated"
+DEFAULT_MODE = "iptables"
 DEFAULT_BIN = "iptables"
 DEFAULT_TTL_SECONDS = 900
 COMMAND_TIMEOUT_SECONDS = 10
 
-_MODES = frozenset({"simulated", "dry-run", "iptables"})
+_MODES = frozenset({"dry-run", "iptables"})
 
 _TIMERS: dict[str, threading.Timer] = {}
 _TIMER_LOCK = threading.Lock()
@@ -299,9 +301,6 @@ def _actuate(
         result["error"] = str(exc)
         return result
     result["ip"] = ip
-
-    if mode == "simulated":
-        return result
 
     marker = _marker(action_id)
     command = _build_command(_binary(), verb, ip, marker)

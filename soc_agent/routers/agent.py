@@ -13,9 +13,9 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
-from app_bare import server as core
+from soc_agent import core
 
-from ..auth import Identity, require_read, require_triage
+from ..auth import Identity, require_permission, require_read
 from ..config import Settings
 from ..deps import get_db, get_services, get_settings
 from ..deps import trace_id as trace_id_dependency
@@ -25,7 +25,7 @@ from ..jobs import run_agent_case_job, run_agent_triage_job
 from ..services import Services
 from ..services.queue import QueueUnavailable
 
-logger = logging.getLogger("soc_agent.w6.agent")
+logger = logging.getLogger("soc_agent.agent")
 router = APIRouter(tags=["agent"])
 
 
@@ -41,7 +41,7 @@ def start_agent_triage(
     case_id: str,
     background_tasks: BackgroundTasks,
     request: Request,
-    identity: Identity = Depends(require_triage),
+    identity: Identity = Depends(require_permission("agent:run")),
     trace_id: str = Depends(trace_id_dependency),
     settings: Settings = Depends(get_settings),
     services: Services = Depends(get_services),
@@ -106,7 +106,7 @@ def start_agent_case(
     case_id: str,
     background_tasks: BackgroundTasks,
     request: Request,
-    identity: Identity = Depends(require_triage),
+    identity: Identity = Depends(require_permission("agent:run")),
     trace_id: str = Depends(trace_id_dependency),
     settings: Settings = Depends(get_settings),
     services: Services = Depends(get_services),

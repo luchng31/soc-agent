@@ -17,9 +17,10 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app_bare import actions, investigator
-from app_bare import server as core
-from app_bare.evidence import entity_key
+from soc_agent.domain import actions
+from soc_agent.domain import loghub_investigator as investigator
+from soc_agent import core
+from soc_agent.domain.evidence import entity_key
 
 from ..metrics import METRICS
 from .budget import Budget, BudgetExceeded
@@ -266,7 +267,7 @@ def _grounded_entities(
 
 def _propose_action(ctx: ToolContext, args: ProposeActionArgs) -> dict[str, Any]:
     claim = ctx.conn.execute(
-        "SELECT claim_id, status FROM claims WHERE claim_id = ? AND case_id = ?",
+        "SELECT * FROM claims WHERE claim_id = ? AND case_id = ?",
         (args.claim_id, ctx.case_id),
     ).fetchone()
     if claim is None:
@@ -295,12 +296,35 @@ def _propose_action(ctx: ToolContext, args: ProposeActionArgs) -> dict[str, Any]
         "requested_by": "agent:responder",
         "idempotency_key": _idempotency_key(ctx.case_id, args),
     }
+    policy_decision = None
+    if getattr(ctx.settings, "opa_enabled", False):
+        from ..services import opa as opa_service
+
+        case = _case_row(ctx)
+        action_for_policy = {
+            **spec,
+            "action_id": "",
+            "case_id": ctx.case_id,
+            "status": "proposed",
+            "evidence_snapshot_hash": case["evidence_snapshot_hash"],
+        }
+        try:
+            policy_decision = opa_service.decide(
+                ctx.settings,
+                "propose",
+                action_for_policy,
+                claim,
+                case,
+                None,
+            )
+        except opa_service.OpaUnavailable as exc:
+            raise ToolExecutionError(f"opa_unavailable: {exc}") from exc
     return actions.propose_action(
         ctx.conn,
         ctx.case_id,
         spec,
         ctx.trace_id,
-        policy_decision=None,
+        policy_decision=policy_decision,
         auto_execute=False,
     )
 

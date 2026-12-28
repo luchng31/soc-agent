@@ -90,16 +90,6 @@ class Budget:
         if self.tokens + max(int(estimated_tokens), 0) > self.max_tokens:
             raise BudgetExceeded("max_tokens")
 
-    def remaining_tokens(self) -> int:
-        return max(self.max_tokens - self.tokens, 0)
-
-    def exhausted(self) -> str | None:
-        try:
-            self.check()
-        except BudgetExceeded as exc:
-            return exc.reason
-        return None
-
     def add_step(self) -> None:
         self.steps += 1
         if self.steps > self.max_steps:

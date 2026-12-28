@@ -2,10 +2,10 @@
 
 Usage:
     cd soc-agent
-    python3 -m app_bare.scenario_runner
-    python3 -m app_bare.scenario_runner --db /tmp/w3.db
-    python3 -m app_bare.scenario_runner \
-        --scenario scenarios/w4_excytin_38/scenario.json --db /tmp/w4.db
+    python3 -m soc_agent.domain.scenario_runner
+    python3 -m soc_agent.domain.scenario_runner --db /tmp/phishing_lateral.db
+    python3 -m soc_agent.domain.scenario_runner \
+        --scenario scenarios/excytin_38/scenario.json --db /tmp/excytin.db
 """
 
 from __future__ import annotations
@@ -13,22 +13,21 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
-from . import db as db_backend
-from .cev import verify_case_claims
-from .evidence import (
+from soc_agent.infra import db as db_backend
+from soc_agent.domain.cev import verify_case_claims
+from soc_agent.domain.evidence import (
     add_claim,
     add_evidence_from_alert,
-    open_w3_db,
+    open_evidence_db,
     update_case_snapshot,
 )
-from .server import BASE_DIR, append_audit, canonical_json, now_iso, validate_alert
+from soc_agent.core import BASE_DIR, append_audit, canonical_json, now_iso, validate_alert
 
-DEFAULT_SCENARIO = BASE_DIR / "scenarios" / "w3_phishing_lateral" / "scenario.json"
+DEFAULT_SCENARIO = BASE_DIR / "scenarios" / "phishing_lateral" / "scenario.json"
 DEFAULT_DB = BASE_DIR / "var" / "soc.db"
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
@@ -91,7 +90,7 @@ def run_scenario(
     case_id = str(uuid.uuid4())
     trace_id = f"scenario:{run_id}"
     started_at = now_iso()
-    conn = open_w3_db(db_path)
+    conn = open_evidence_db(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
         severity = max(

@@ -2,15 +2,15 @@
 
 Usage:
     cd soc-agent
-    python3 -m app_bare.experiment \
+    python3 -m soc_agent.domain.experiment \
         --manifest experiments/manifests/pilot.json --out runs
-    python3 -m app_bare.experiment \
+    python3 -m soc_agent.domain.experiment \
         --manifest experiments/manifests/pilot.json --out runs --run-id pilot-01
 
 The harness replays each manifest scenario into an isolated SQLite database,
 checks the scenario claim statuses, verifies the per-case audit hash chain and
 writes ``run.json``, ``metrics.json`` and one ``audit.json`` per scenario.
-Only the Python standard library and the existing ``app_bare`` modules are used.
+Only the Python standard library and the existing ``soc_agent`` domain modules are used.
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from .scenario_runner import run_scenario
-from .server import ZERO_HASH, canonical_json, connect, verify_chain
+from soc_agent.scenario_runner import run_scenario
+from soc_agent.core import ZERO_HASH, canonical_json, connect, verify_chain
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = "experiments/manifests/pilot.json"

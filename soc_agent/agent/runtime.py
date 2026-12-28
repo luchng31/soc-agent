@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from app_bare import server as core
+from soc_agent import core
 
 from ..metrics import METRICS
 from .llm import LlmUsage

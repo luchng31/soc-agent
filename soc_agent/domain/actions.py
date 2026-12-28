@@ -1,8 +1,9 @@
 """Risk-tiered response action persistence and RTA transitions.
 
-The executor is simulated in this slice: no firewall, EDR or host command is
-called. The important property is that propose/approve/execute/rollback all
-pass through deterministic policy checks and append to the same audit chain.
+This module owns policy checks and persistence only; the real-world side
+effect is performed by the router layer actuator (execution gateway or
+local firewall) before execution is recorded here. Every transition
+passes through deterministic policy checks and appends to the audit chain.
 """
 
 from __future__ import annotations
@@ -14,16 +15,17 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Iterator, Mapping
 
-from .evidence import open_w3_db
-from . import fp_registry
-from .rta import (
+from soc_agent.domain.evidence import open_evidence_db
+from soc_agent.domain import fp_registry
+from soc_agent.domain.rta import (
     approval_expiry,
     authorize,
     resolve_target,
 )
-from .server import (
+from soc_agent.core import (
     BASE_DIR,
     FP_SCHEMA_PATH,
     append_audit,
@@ -32,7 +34,7 @@ from .server import (
     now_iso,
 )
 
-W5_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "003_actions.sql"
+ACTION_SCHEMA_PATH = BASE_DIR / "db" / "sqlite" / "003_actions.sql"
 
 
 class ActionError(Exception):
@@ -65,9 +67,9 @@ class IdempotencyConflict(ActionError):
     reason = "idempotency_conflict"
 
 
-def open_w5_db(db_path: Path | str | None = None) -> sqlite3.Connection:
+def open_action_db(db_path: Path | str | None = None) -> sqlite3.Connection:
     """Initialize local bare-metal + evidence-model + risk-tiered response schemas and return an open SQLite connection."""
-    conn = open_w3_db(db_path)
+    conn = open_evidence_db(db_path)
     init_action_schema(conn)
     return conn
 
@@ -75,11 +77,11 @@ def open_w5_db(db_path: Path | str | None = None) -> sqlite3.Connection:
 def init_action_schema(conn: sqlite3.Connection) -> None:
     if getattr(conn, "is_postgres", False):
         return
-    if not W5_SCHEMA_PATH.exists():
-        raise RuntimeError(f"schema not found: {W5_SCHEMA_PATH}")
+    if not ACTION_SCHEMA_PATH.exists():
+        raise RuntimeError(f"schema not found: {ACTION_SCHEMA_PATH}")
     if not FP_SCHEMA_PATH.exists():
         raise RuntimeError(f"schema not found: {FP_SCHEMA_PATH}")
-    conn.executescript(W5_SCHEMA_PATH.read_text(encoding="utf-8"))
+    conn.executescript(ACTION_SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.executescript(FP_SCHEMA_PATH.read_text(encoding="utf-8"))
     migrate_action_idempotency(conn)
 
@@ -264,9 +266,10 @@ def propose_action(
     conn: sqlite3.Connection,
     case_id: str,
     spec: Mapping[str, Any],
-    trace_id: str = "w5",
+    trace_id: str = "action",
     policy_decision: Mapping[str, Any] | None = None,
     auto_execute: bool = True,
+    policy_guard: Callable[..., Mapping[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Persist a proposed action and return its initial status.
 
@@ -343,6 +346,8 @@ def propose_action(
             decision = {"allow": False, "reason": "known_false_positive_active"}
         elif decision["allow"] and decision["reason"] == "l2_auto_evidence_groups" and fp_active:
             decision = {"allow": True, "reason": "l2_pending_approval_fp_active"}
+        if policy_decision is None and policy_guard is not None:
+            policy_decision = policy_guard("propose", action, claim, case, None)
         decision = _apply_policy_decision(decision, policy_decision)
         if not decision["allow"]:
             action["status"] = "blocked_by_policy"
@@ -448,6 +453,7 @@ def propose_action(
                     action["action_id"],
                     actor="agent:responder",
                     trace_id=trace_id,
+                    policy_guard=policy_guard,
                 )
                 executed["deduplicated"] = False
                 executed["policy"] = decision
@@ -468,15 +474,14 @@ def approve_action(
     decision: str,
     evidence_snapshot_hash: str,
     reason: str = "",
-    trace_id: str = "w5",
+    trace_id: str = "action",
     now: datetime | None = None,
-    super_admin: bool = False,
 ) -> dict[str, Any]:
     """Approve or reject a pending L2 action.
 
-    The approver must differ from the requester unless a super admin invokes
-    the override; approval is bound to the current evidence snapshot and
-    expires after 30 minutes.
+    Approval is bound to the current evidence snapshot and expires after 30
+    minutes.  Approving your own proposal is denied; rejecting your own
+    proposal (withdrawing it) remains allowed.
     """
     if decision not in {"approved", "rejected"}:
         raise ValueError("decision must be approved or rejected")
@@ -503,6 +508,12 @@ def approve_action(
             raise InvalidTransition(
                 f"action {action_id} is {action['status']}, not pending_approval"
             )
+        if decision == "approved" and approver == str(action["requested_by"]):
+            _audit_denied(
+                conn, action["case_id"], trace_id, action_id, "approve",
+                "self_approval_forbidden",
+            )
+            raise PolicyDenied("self_approval_forbidden")
         current_snapshot = case["evidence_snapshot_hash"]
         if (
             evidence_snapshot_hash != current_snapshot
@@ -564,12 +575,18 @@ def execute_action(
     conn: sqlite3.Connection,
     action_id: str,
     actor: str = "service:executor",
-    trace_id: str = "w5",
+    trace_id: str = "action",
     now: datetime | None = None,
     dry_run: bool = False,
     policy_decision: Mapping[str, Any] | None = None,
+    policy_guard: Callable[..., Mapping[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
-    """Run the simulated executor after a fresh policy check."""
+    """Record execution after a fresh policy check.
+
+    Callers at the router layer actuate the real side effect first and
+    invoke this only on success; a dry run validates authorization
+    without recording execution.
+    """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError("execute_action requires a timezone-aware now")
@@ -597,6 +614,10 @@ def execute_action(
             action["approval"],
             now,
         )
+        if policy_decision is None and policy_guard is not None:
+            policy_decision = policy_guard(
+                "execute", action, claim, case, action["approval"]
+            )
         decision = _apply_policy_decision(decision, policy_decision)
         if not decision["allow"]:
             _audit_denied(
@@ -633,7 +654,6 @@ def execute_action(
                 "action_type": action["action_type"],
                 "risk_tier": action["risk_tier"],
                 "policy": decision,
-                "simulated": True,
             },
         )
         result = get_action(conn, action_id)
@@ -648,9 +668,9 @@ def rollback_action(
     actor: str = "service:executor",
     reason: str = "",
     idempotency_key: str = "",
-    trace_id: str = "w5",
+    trace_id: str = "action",
 ) -> dict[str, Any]:
-    """Mark a simulated action as rolled back; no real side effect exists."""
+    """Record a rollback after the caller reversed the real side effect."""
     if not idempotency_key or len(idempotency_key) < 8:
         raise ValueError("rollback idempotency_key must be at least 8 characters")
     with _transaction(conn):
@@ -697,7 +717,6 @@ def rollback_action(
                 "action_id": action_id,
                 "reason": reason,
                 "idempotency_key": idempotency_key,
-                "simulated": True,
             },
         )
         result = get_action(conn, action_id)

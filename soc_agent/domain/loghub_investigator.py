@@ -33,7 +33,7 @@ Design notes
   ``investigate.finished`` with ``ok=false``.
 
 Environment variables are read at call time (never at import time), matching
-``app_bare/firewall.py``:
+``soc_agent/execution/firewall.py``:
 
 ======================  =========================================  =================
 Variable                Meaning                                    Default
@@ -61,11 +61,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import cev
-from . import llm as llm_module
-from . import planner as planner_module
-from . import playbooks as playbooks_module
-from .evidence import (
+from soc_agent.domain import cev
+from soc_agent.domain import llm_config as llm_module
+from soc_agent.domain import planner as planner_module
+from soc_agent.domain import playbooks as playbooks_module
+from soc_agent.domain.evidence import (
     SOURCE_GROUP_BY_TYPE,
     add_claim,
     add_evidence_from_alert,
@@ -73,7 +73,7 @@ from .evidence import (
     parse_iso,
     update_case_snapshot,
 )
-from .server import append_audit, canonical_json, now_iso
+from soc_agent.core import append_audit, canonical_json, now_iso
 
 DEFAULT_TOKEN = "loghub-sim-alpha1"
 DEFAULT_SOURCES = "edr,ndr,identity"
