@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from app_w6.config import Settings
-from app_w6.services.queue import InvestigationQueue
+from soc_agent.config import Settings
+from soc_agent.services.queue import InvestigationQueue
 
 
 class FakeRedis:

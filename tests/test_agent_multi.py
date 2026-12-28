@@ -17,19 +17,19 @@ AGENT_AVAILABLE = importlib.util.find_spec("pydantic") is not None
 LANGGRAPH_AVAILABLE = importlib.util.find_spec("langgraph") is not None
 
 if AGENT_AVAILABLE:
-    from app_bare import cev
-    from app_bare import evidence as evidence_mod
-    from app_bare import server as core
-    from app_w6.agent.budget import Budget, BudgetExceeded, estimate_tokens
-    from app_w6.agent.graph import run_agent_case
-    from app_w6.agent.llm import LlmResult, LlmUsage
-    from app_w6.agent.tools import (
+    from soc_agent.domain import cev
+    from soc_agent.domain import evidence as evidence_mod
+    from soc_agent import core
+    from soc_agent.agent.budget import Budget, BudgetExceeded, estimate_tokens
+    from soc_agent.agent.graph import run_agent_case
+    from soc_agent.agent.llm import LlmResult, LlmUsage
+    from soc_agent.agent.tools import (
         ToolArgumentError,
         ToolBudgetExceeded,
         ToolGateway,
         ToolNotAllowed,
     )
-    from app_w6.config import load_settings
+    from soc_agent.config import load_settings
     from fake_llm import TRIAGE_OUTPUT
 
 PLANNER_OUTPUT: dict[str, Any] = {
@@ -755,7 +755,7 @@ class MultiAgentTest(unittest.TestCase):
             )
 
     def test_alert_description_is_compacted(self) -> None:
-        from app_w6.agent.nodes.triage import run_triage
+        from soc_agent.agent.nodes.triage import run_triage
 
         case_id, evidence_id = self._create_case(description="A" * 5000)
         llm = ScriptedLlm(self._claim_draft(evidence_id))
@@ -790,7 +790,7 @@ class MultiAgentTest(unittest.TestCase):
         self.assertNotIn("planner", llm.calls)
 
     def test_claim_window_is_clamped_to_case_window(self) -> None:
-        from app_w6.agent.nodes.verifier import run_verifier
+        from soc_agent.agent.nodes.verifier import run_verifier
 
         case_id, evidence_id = self._create_case()
         self.conn.execute(

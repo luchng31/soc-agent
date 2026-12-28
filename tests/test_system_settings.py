@@ -17,10 +17,10 @@ if AGENT_AVAILABLE:
 
     from fastapi.testclient import TestClient
 
-    from app_bare import server as core
-    from app_w6.config import load_settings
-    from app_w6.main import create_app
-    from app_w6.system_settings import get_system_settings, save_system_settings
+    from soc_agent import core
+    from soc_agent.config import load_settings
+    from soc_agent.main import create_app
+    from soc_agent.system_settings import get_system_settings, save_system_settings
 
 
 @unittest.skipUnless(AGENT_AVAILABLE, "pydantic is required")
@@ -36,6 +36,10 @@ class SystemSettingsTest(unittest.TestCase):
             db_url="",
             db_path=str(self.db_path),
             auth_mode="static",
+            analyst_token="bare-analyst-alpha7",
+            approver_token="bare-approver-beta3",
+            admin_token="bare-admin-gamma9",
+            service_token="bare-service-delta4",
             neo4j_enabled=False,
             redis_enabled=False,
             minio_enabled=False,
@@ -57,7 +61,7 @@ class SystemSettingsTest(unittest.TestCase):
         current = get_system_settings(self.conn, self.settings)
         self.assertEqual(current["auto_investigation"], bool(self.settings.auto_investigation))
         self.assertFalse(current["agent_auto_run"])
-        self.assertEqual(current["firewall_mode"], "simulated")
+        self.assertEqual(current["firewall_mode"], "iptables")
 
     def test_round_trip_persists(self) -> None:
         saved = save_system_settings(
@@ -130,9 +134,9 @@ class SystemSettingsTest(unittest.TestCase):
             "entities": [{"type": "host", "value": "ws-settings-00"}],
         }
         with mock.patch(
-            "app_w6.routers.cases.run_agent_case_job"
+            "soc_agent.routers.cases.run_agent_case_job"
         ) as agent_job, mock.patch(
-            "app_w6.routers.cases.run_investigation_job"
+            "soc_agent.routers.cases.run_investigation_job"
         ) as inv_job:
             response = self.client.post("/v1/alerts", headers=analyst, json=payload)
             self.assertEqual(response.status_code, 202, response.text)
@@ -161,9 +165,9 @@ class SystemSettingsTest(unittest.TestCase):
             "entities": [{"type": "host", "value": "ws-settings-01"}],
         }
         with mock.patch(
-            "app_w6.routers.cases.run_agent_case_job"
+            "soc_agent.routers.cases.run_agent_case_job"
         ) as agent_job, mock.patch(
-            "app_w6.routers.cases.run_investigation_job"
+            "soc_agent.routers.cases.run_investigation_job"
         ) as inv_job:
             response = self.client.post(
                 "/v1/alerts", headers=analyst, json=payload
@@ -198,7 +202,7 @@ class SystemSettingsTest(unittest.TestCase):
         if not self.settings.loghub_url:
             self.skipTest("loghub_url not configured in test env")
         with mock.patch(
-            "app_w6.routers.cases.run_investigation_job"
+            "soc_agent.routers.cases.run_investigation_job"
         ) as inv_job:
             response = self.client.post(
                 "/v1/alerts", headers=analyst, json=payload

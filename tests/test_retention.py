@@ -9,8 +9,8 @@ import unittest
 import uuid
 from pathlib import Path
 
-from app_bare import server as core
-from app_w6.retention import RetentionPolicy, run_retention
+from soc_agent import core
+from soc_agent.retention import RetentionPolicy, run_retention
 
 
 class _FakeObjects:
@@ -168,6 +168,25 @@ class RetentionTest(unittest.TestCase):
             "SELECT payload FROM alerts WHERE case_id = ?", (self.case_id,)
         ).fetchone()["payload"]
         self.assertIn("entities", payload)
+
+    def test_policy_from_runtime_uses_persisted_settings(self) -> None:
+        import types
+
+        settings = types.SimpleNamespace(
+            retention_closed_case_days=90,
+            retention_tool_error_days=30,
+            retention_batch_size=500,
+        )
+        policy = RetentionPolicy.from_runtime(
+            settings,
+            {
+                "retention_closed_case_days": 7,
+                "retention_tool_error_days": 2,
+            },
+        )
+        self.assertEqual(policy.closed_case_days, 7)
+        self.assertEqual(policy.tool_error_days, 2)
+        self.assertEqual(policy.batch_size, 500)
 
     def test_second_run_is_idempotent(self) -> None:
         policy = RetentionPolicy(closed_case_days=30, tool_error_days=30)

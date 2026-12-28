@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from app_bare.experiment import (
+from soc_agent.experiment import (
     ExperimentError,
     REPO_ROOT,
     audit_summary,
@@ -101,7 +101,7 @@ class ExperimentPilotTest(unittest.TestCase):
                 PILOT_REL, Path(temp_dir) / "runs", run_id="tamper-unit"
             )
             audit = _read_json(
-                outcome.run_dir / "w3-phishing-lateral" / "audit.json"
+                outcome.run_dir / "phishing-lateral" / "audit.json"
             )
             events = audit["events"]
             valid = audit_summary(events)

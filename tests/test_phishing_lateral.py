@@ -5,15 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app_bare.evidence import open_w3_db
-from app_bare.scenario_runner import run_scenario
-from app_bare.server import verify_chain
+from soc_agent.domain.evidence import open_evidence_db
+from soc_agent.scenario_runner import run_scenario
+from soc_agent.core import verify_chain
 
 
-class W3ScenarioTest(unittest.TestCase):
+class PhishingLateralScenarioTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tempdir.name) / "w3.db"
+        self.db_path = Path(self.tempdir.name) / "phishing_lateral.db"
         self.result = run_scenario(self.db_path)
 
     def tearDown(self) -> None:
@@ -36,7 +36,7 @@ class W3ScenarioTest(unittest.TestCase):
         self.assertEqual(self.result["case_status"], "needs_human")
 
     def test_evidence_and_claims_persisted(self) -> None:
-        conn = open_w3_db(self.db_path)
+        conn = open_evidence_db(self.db_path)
         try:
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 6
@@ -59,7 +59,7 @@ class W3ScenarioTest(unittest.TestCase):
             conn.close()
 
     def test_audit_chain_and_append_only_trigger(self) -> None:
-        conn = open_w3_db(self.db_path)
+        conn = open_evidence_db(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT * FROM audit_events WHERE case_id = ? ORDER BY event_seq",
@@ -80,7 +80,7 @@ class W3ScenarioTest(unittest.TestCase):
         second = run_scenario(self.db_path)
         self.assertTrue(second["passed"])
         self.assertNotEqual(second["case_id"], self.result["case_id"])
-        conn = open_w3_db(self.db_path)
+        conn = open_evidence_db(self.db_path)
         try:
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0], 2

@@ -18,19 +18,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from app_bare import server as core
-from app_bare.app import LocalHandler
-from app_bare.auth import ANALYST_TOKEN
-from app_bare.scenario_runner import run_scenario
+from soc_agent import core
+from http_harness import ANALYST_TOKEN, FastApiTestServer
+from soc_agent.scenario_runner import run_scenario
 
-W4_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+EXCYTIN_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 
 SHIM_SOURCE = """#!/usr/bin/env python3
 import json
@@ -58,7 +56,7 @@ class FirewallHttpTest(unittest.TestCase):
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        scenario = run_scenario(self.db_path, W4_SCENARIO)
+        scenario = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.assertTrue(scenario["passed"])
         self.case_id = scenario["case_id"]
 
@@ -71,17 +69,12 @@ class FirewallHttpTest(unittest.TestCase):
         os.environ["SOC_L1_MIN_PLATFORM_GROUPS"] = "1"
         self.addCleanup(self._restore_env)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.httpd.server_address
-        self.base = f"http://{host}:{port}"
+        self.server = FastApiTestServer(self.db_path)
+        self.server.__enter__()
+        self.base = self.server.base
 
     def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
+        self.server.__exit__(None, None, None)
         core.DB_PATH = self.original_db
         self.tmp.cleanup()
 
@@ -209,14 +202,17 @@ class FirewallHttpTest(unittest.TestCase):
 
     # ---------- cases ----------
 
-    def test_simulated_mode_makes_no_firewall_call(self) -> None:
+    def test_legacy_simulated_firewall_mode_now_calls_binary(self) -> None:
+        self._set_mode("simulated")
         result_file = self._install_shim()
         action = self._propose()
 
         status, executed = self._execute(action["action_id"])
         self.assertEqual(status, 200, executed)
         self.assertEqual(executed["status"], "executed")
-        self.assertFalse(result_file.exists())
+        argv = self._argv(result_file)
+        self.assertEqual(len(argv), 1, argv)
+        self.assertEqual(argv[0][0:2], ["-I", "INPUT"])
 
     def test_iptables_mode_inserts_action_keyed_drop_rule(self) -> None:
         self._set_mode("iptables")
@@ -295,6 +291,58 @@ class FirewallHttpTest(unittest.TestCase):
         self.assertEqual(event["payload"]["mode"], "iptables")
         self.assertEqual(event["payload"]["action_id"], action["action_id"])
         self.assertIn("exit_1", event["payload"]["error"])
+
+    def test_failed_execute_leaves_no_executed_trace(self) -> None:
+        self._set_mode("iptables")
+        self._install_shim()
+        os.environ["SHIM_EXIT"] = "1"
+        action = self._propose()
+
+        status, executed = self._execute(action["action_id"])
+        self.assertEqual(status, 200, executed)
+        self.assertEqual(executed["status"], "failed")
+        self.assertIsNone(executed.get("executed_at"))
+
+        status, fetched = self._request(
+            "GET", f"/v1/actions/{action['action_id']}"
+        )
+        self.assertEqual(status, 200, fetched)
+        self.assertEqual(fetched["status"], "failed")
+        self.assertIsNone(fetched.get("executed_at"))
+
+        executed_events = [
+            event
+            for event in self._events_of("action.executed")
+            if event["payload"].get("action_id") == action["action_id"]
+        ]
+        self.assertEqual(executed_events, [])
+
+    def test_failed_rollback_stays_executed_and_same_key_retry_succeeds(self) -> None:
+        self._set_mode("iptables")
+        result_file = self._install_shim()
+        action = self._propose()
+
+        status, executed = self._execute(action["action_id"])
+        self.assertEqual(status, 200, executed)
+        self.assertEqual(executed["status"], "executed")
+
+        os.environ["SHIM_EXIT"] = "1"
+        key = uuid.uuid4().hex
+        status, rolled = self._rollback(action["action_id"], key=key)
+        self.assertEqual(status, 200, rolled)
+        self.assertEqual(rolled["status"], "executed")
+        self.assertIn("exit_1", rolled.get("error") or "")
+        self.assertEqual(len(self._events_of("action.unblocked_failed")), 1)
+
+        os.environ["SHIM_EXIT"] = "0"
+        status, rolled = self._rollback(action["action_id"], key=key)
+        self.assertEqual(status, 200, rolled)
+        self.assertEqual(rolled["status"], "rolled_back")
+
+        argv = self._argv(result_file)
+        self.assertEqual(len(argv), 3, argv)
+        self.assertEqual(argv[1][0:3], ["-D", "INPUT", "-s"])
+        self.assertEqual(argv[2][0:3], ["-D", "INPUT", "-s"])
 
     def test_invalid_ip_fails_before_touching_the_binary(self) -> None:
         self._set_mode("iptables")

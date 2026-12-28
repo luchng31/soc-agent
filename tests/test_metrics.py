@@ -43,8 +43,8 @@ class MetricsApiTest(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
 
-        from app_w6.config import load_settings
-        from app_w6.main import create_app
+        from soc_agent.config import load_settings
+        from soc_agent.main import create_app
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -53,6 +53,10 @@ class MetricsApiTest(unittest.TestCase):
             db_url="",
             db_path=str(Path(self.tmp.name) / "metrics.db"),
             auth_mode="static",
+            analyst_token="bare-analyst-alpha7",
+            approver_token="bare-approver-beta3",
+            admin_token="bare-admin-gamma9",
+            service_token="bare-service-delta4",
             neo4j_enabled=False,
             redis_enabled=False,
             minio_enabled=False,
@@ -113,7 +117,7 @@ class MetricsApiTest(unittest.TestCase):
 
 class MetricsRenderTest(unittest.TestCase):
     def test_labels_are_escaped(self) -> None:
-        from app_w6.metrics import Metrics
+        from soc_agent.metrics import Metrics
 
         metrics = Metrics()
         metrics.observe_request("GET", '/x"y', 200, 0.25)

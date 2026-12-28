@@ -3,24 +3,31 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from pathlib import Path
 
 AGENT_AVAILABLE = importlib.util.find_spec("pydantic") is not None
 
 if AGENT_AVAILABLE:
-    from app_bare import llm as bare_llm
-    from app_bare import server as core
-    from app_w6.agent.llm import build_llm, llm_configured
-    from app_w6.config import load_settings
+    from soc_agent.domain import llm_config as bare_llm
+    from soc_agent import core
+    from soc_agent.agent.llm import build_llm, llm_configured
+    from soc_agent.config import load_settings
 
 
 @unittest.skipUnless(AGENT_AVAILABLE, "pydantic is required for agent tests")
 class BuildLlmDbConfigTest(unittest.TestCase):
     def setUp(self) -> None:
+        env_patch = mock.patch.dict(
+            os.environ, {"SOC_LLM_API_KEY": "test-key"}
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "agent-llm.db"
         core.init_full_db(self.db_path)

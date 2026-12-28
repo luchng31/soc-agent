@@ -14,16 +14,15 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from app_bare import actions, api_views, evidence, fp_registry, server as core
-from app_bare.app import LocalHandler
-from app_bare.auth import ANALYST_TOKEN, APPROVER_TOKEN
-from app_bare.scenario_runner import run_scenario
+from soc_agent import core
+from soc_agent.domain import actions, api_views, evidence, fp_registry
+from http_harness import ANALYST_TOKEN, APPROVER_TOKEN, FastApiTestServer
+from soc_agent.scenario_runner import run_scenario
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-W4_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+EXCYTIN_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 
 
 def _frozen(offset_seconds: int = 0) -> datetime:
@@ -38,16 +37,13 @@ class FPRegistryTest(unittest.TestCase):
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        self.scenario = run_scenario(self.db_path, W4_SCENARIO)
+        self.scenario = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.assertTrue(self.scenario["passed"])
         self.case_id = self.scenario["case_id"]
         self.snapshot = self.scenario["evidence_snapshot_hash"]
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.httpd.server_address
-        self.base = f"http://{host}:{port}"
+        self.server = FastApiTestServer(self.db_path)
+        self.server.__enter__()
+        self.base = self.server.base
         self._saved_gate_env = os.environ.get("SOC_L1_MIN_PLATFORM_GROUPS")
         os.environ["SOC_L1_MIN_PLATFORM_GROUPS"] = "1"
 
@@ -56,9 +52,7 @@ class FPRegistryTest(unittest.TestCase):
             os.environ.pop("SOC_L1_MIN_PLATFORM_GROUPS", None)
         else:
             os.environ["SOC_L1_MIN_PLATFORM_GROUPS"] = self._saved_gate_env
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
+        self.server.__exit__(None, None, None)
         core.DB_PATH = self.original_db
         self.tmp.cleanup()
 

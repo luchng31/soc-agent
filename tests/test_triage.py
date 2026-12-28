@@ -1,44 +1,49 @@
-"""LLM triage: model-backed judgment with deterministic transition and audit."""
+"""Triage contract on the FastAPI stack.
+
+Manual triage (``POST /v1/cases/{id}/triage``) is deterministic: it flips
+``new -> triaged`` without touching severity or calling a model.  Model-backed
+judgment lives on the agent endpoint (``POST .../agent/triage``), which only
+validates and enqueues; the triage graph runs in a background task and its
+outcome is observable through the case, ``/agent/runs`` and the audit chain.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
-import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 import uuid
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from app_bare import llm
-from app_bare import server as core
-from app_bare.app import LocalHandler
-from app_bare.auth import ANALYST_TOKEN
+from fake_llm import FakeLlm
+from soc_agent import core
+from soc_agent.agent.llm import LlmError
+from soc_agent.domain import llm_config as llm
+from http_harness import ANALYST_TOKEN, FastApiTestServer
 
-
-def _triage_json() -> str:
-    return json.dumps(
+AGENT_OUTPUT = {
+    "severity": "critical",
+    "priority": "P0",
+    "entities": [
+        {"type": "ip", "value": "10.0.0.9", "role": "source"},
+    ],
+    "initial_hypotheses": [
         {
-            "severity": "critical",
-            "priority": "P0",
-            "entities": [
-                {"type": "ip", "value": "10.0.0.9", "role": "source"},
-            ],
-            "initial_hypotheses": [
-                {
-                    "claim_type": "inference",
-                    "text": "攻击者可能正在尝试 SQL 注入并读取敏感表。",
-                    "entity_refs": [{"type": "ip", "value": "10.0.0.9"}],
-                }
-            ],
-            "recommended_tools": ["read_alert", "run_investigation"],
-            "rationale": "告警显示 UNION SELECT 注入特征，需优先核实。",
+            "claim_type": "inference",
+            "text": "攻击者可能正在尝试 SQL 注入并读取敏感表。",
+            "entity_refs": [{"type": "ip", "value": "10.0.0.9"}],
         }
-    )
+    ],
+    "recommended_tools": ["read_alert"],
+    "rationale": "告警显示 UNION SELECT 注入特征，需优先核实。",
+}
+
+ENV_KEYS = ("SOC_LLM_API_KEY", "SOC_LOGHUB_URL", "SOC_INVESTIGATION_AUTO")
 
 
 class TriageApiTest(unittest.TestCase):
@@ -48,28 +53,15 @@ class TriageApiTest(unittest.TestCase):
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        self._saved_env = {
-            key: os.environ.get(key)
-            for key in (
-                "SOC_LOGHUB_URL",
-                "SOC_INVESTIGATION_AUTO",
-                "SOC_INVESTIGATION_SOURCES",
-            )
-        }
-        os.environ.pop("SOC_LOGHUB_URL", None)
-        os.environ.pop("SOC_INVESTIGATION_AUTO", None)
-        os.environ["SOC_INVESTIGATION_SOURCES"] = "waf,ndr"
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.httpd.server_address[:2]
-        self.base = f"http://{host}:{port}"
+        self._saved_env = {key: os.environ.get(key) for key in ENV_KEYS}
+        for key in ENV_KEYS:
+            os.environ.pop(key, None)
+        self.server = FastApiTestServer(self.db_path)
+        self.server.__enter__()
+        self.base = self.server.base
 
     def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
+        self.server.__exit__(None, None, None)
         for key, value in self._saved_env.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -118,7 +110,7 @@ class TriageApiTest(unittest.TestCase):
         self.assertEqual(status, 202, payload)
         return str(payload["case_id"])
 
-    def _configure_llm(self, enabled: bool = True, analysis_mode: str = "auto") -> None:
+    def _configure_llm(self, enabled: bool = True) -> None:
         conn = core.connect()
         try:
             llm.save_config(
@@ -128,79 +120,148 @@ class TriageApiTest(unittest.TestCase):
                     "api_key": "sk-test",
                     "model": "test-model",
                     "enabled": enabled,
-                    "analysis_mode": analysis_mode,
+                    "analysis_mode": "auto",
                     "max_tokens": 2048,
                 },
                 "test",
             )
+            conn.commit()
         finally:
             conn.close()
 
-    def test_triage_updates_severity_and_exposes_assessment(self) -> None:
+    def _wait_for(self, probe, timeout: float = 15.0):  # type: ignore[no-untyped-def]
+        deadline = time.monotonic() + timeout
+        result = None
+        while time.monotonic() < deadline:
+            result = probe()
+            if result:
+                return result
+            time.sleep(0.05)
+        return result
+
+    def _case(self, case_id: str) -> dict:
+        status, payload = self._request("GET", f"/v1/cases/{case_id}")
+        self.assertEqual(status, 200, payload)
+        return payload
+
+    def _runs(self, case_id: str) -> list[dict]:
+        status, payload = self._request("GET", f"/v1/cases/{case_id}/agent/runs")
+        self.assertEqual(status, 200, payload)
+        return list(payload["items"])
+
+    def _audit_types(self, case_id: str) -> list[str]:
+        status, payload = self._request("GET", f"/v1/cases/{case_id}/audit")
+        self.assertEqual(status, 200, payload)
+        return [item["event_type"] for item in payload["items"]]
+
+    def test_manual_triage_is_deterministic_and_skips_model(self) -> None:
         self._configure_llm()
+        fake = FakeLlm([AGENT_OUTPUT])
+        assert self.server.app is not None
+        self.server.app.state.llm = fake
         case_id = self._ingest(severity="low")
 
-        def fake_chat(conn_ref, messages, max_tokens=None):  # type: ignore[no-untyped-def]
-            return {
-                "text": _triage_json(),
-                "model": "test-model",
-                "finish_reason": "stop",
-                "input_tokens": 120,
-                "output_tokens": 40,
-                "latency_ms": 300,
-            }
-
-        with mock.patch.object(llm, "chat", side_effect=fake_chat):
-            status, payload = self._request("POST", f"/v1/cases/{case_id}/triage", {})
+        status, payload = self._request("POST", f"/v1/cases/{case_id}/triage", {})
         self.assertEqual(status, 202, payload)
-        self.assertEqual(payload["status"], "investigating")
-        self.assertEqual(payload["severity"], "critical")
-        self.assertTrue(payload["triage"]["used"])
-        self.assertEqual(payload["triage"]["priority"], "P0")
-        self.assertEqual(payload["triage"]["hypotheses"][0]["claim_type"], "inference")
-        self.assertIn("UNION SELECT", payload["triage"]["rationale"])
+        self.assertEqual(payload["status"], "triaged")
+        self.assertEqual(payload["severity"], "low")
+        self.assertEqual(fake.calls, [])
 
-        status, detail = self._request("GET", f"/v1/cases/{case_id}")
-        self.assertEqual(status, 200)
-        self.assertEqual(detail["triage"]["priority"], "P0")
-        self.assertEqual(detail["triage"]["model"], "test-model")
+        detail = self._case(case_id)
+        self.assertEqual(detail["status"], "triaged")
+        self.assertEqual(detail["severity"], "low")
+        self.assertEqual(self._runs(case_id), [])
+        self.assertIn("case.status_changed", self._audit_types(case_id))
 
-        status, audit = self._request("GET", f"/v1/cases/{case_id}/audit")
-        self.assertEqual(status, 200)
-        types = [item["event_type"] for item in audit["items"]]
-        self.assertIn("triage.llm_analysis", types)
-        self.assertIn("triage.finished", types)
-        self.assertIn("case.severity_changed", types)
-
-    def test_triage_degrades_when_model_fails(self) -> None:
+    def test_agent_triage_updates_severity_and_records_run(self) -> None:
         self._configure_llm()
+        fake = FakeLlm([AGENT_OUTPUT])
+        assert self.server.app is not None
+        self.server.app.state.llm = fake
+        case_id = self._ingest(severity="low")
+
+        with mock.patch.dict(os.environ, {"SOC_LLM_API_KEY": "sk-test"}):
+            status, payload = self._request(
+                "POST", f"/v1/cases/{case_id}/agent/triage", {}
+            )
+        self.assertEqual(status, 202, payload)
+        self.assertEqual(payload["node"], "triage")
+        self.assertFalse(payload["queued"])
+
+        def _done() -> dict | None:
+            case = self._case(case_id)
+            return case if case["status"] == "triaged" else None
+
+        case = self._wait_for(_done)
+        self.assertIsNotNone(case)
+        assert case is not None
+        self.assertEqual(case["severity"], "critical")
+        self.assertEqual(len(fake.calls), 1)
+
+        runs = self._runs(case_id)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["status"], "completed")
+        self.assertEqual(runs[0]["output"]["severity"], "critical")
+        self.assertEqual(runs[0]["output"]["priority"], "P0")
+        self.assertEqual(
+            runs[0]["output"]["initial_hypotheses"][0]["claim_type"], "inference"
+        )
+        self.assertIn("UNION SELECT", runs[0]["output"]["rationale"])
+
+        audit_types = self._audit_types(case_id)
+        self.assertIn("agent.step", audit_types)
+        self.assertIn("case.status_changed", audit_types)
+
+    def test_agent_triage_failure_records_failed_run_and_keeps_new(self) -> None:
+        self._configure_llm()
+        fake = FakeLlm([LlmError("HTTP 503: overloaded")])
+        assert self.server.app is not None
+        self.server.app.state.llm = fake
         case_id = self._ingest(severity="high")
 
-        with mock.patch.object(llm, "chat", side_effect=llm.LlmError("HTTP 503: overloaded")):
-            status, payload = self._request("POST", f"/v1/cases/{case_id}/triage", {})
+        with mock.patch.dict(os.environ, {"SOC_LLM_API_KEY": "sk-test"}):
+            status, payload = self._request(
+                "POST", f"/v1/cases/{case_id}/agent/triage", {}
+            )
         self.assertEqual(status, 202, payload)
-        self.assertEqual(payload["status"], "investigating")
-        self.assertEqual(payload["severity"], "high")
-        self.assertFalse(payload["triage"]["used"])
-        self.assertIn("HTTP 503", payload["triage"]["error"])
 
-    def test_triage_simulated_mode_skips_model(self) -> None:
-        self._configure_llm(analysis_mode="simulated")
+        def _failed() -> list[dict] | None:
+            runs = [run for run in self._runs(case_id) if run["status"] == "failed"]
+            return runs or None
+
+        runs = self._wait_for(_failed)
+        self.assertIsNotNone(runs)
+        assert runs is not None
+        self.assertIn("HTTP 503", runs[0]["error"] or "")
+
+        case = self._case(case_id)
+        self.assertEqual(case["status"], "new")
+        self.assertEqual(case["severity"], "high")
+
+    def test_agent_triage_without_llm_returns_503(self) -> None:
         case_id = self._ingest()
+        status, payload = self._request(
+            "POST", f"/v1/cases/{case_id}/agent/triage", {}
+        )
+        self.assertEqual(status, 503, payload)
+        self.assertEqual(payload["error"]["code"], "LLM_NOT_CONFIGURED")
 
-        with mock.patch.object(llm, "chat") as chat_mock:
-            status, payload = self._request("POST", f"/v1/cases/{case_id}/triage", {})
-        self.assertEqual(status, 202, payload)
-        self.assertEqual(payload["status"], "investigating")
-        self.assertFalse(payload["triage"]["used"])
-        chat_mock.assert_not_called()
-
-    def test_triage_twice_conflicts(self) -> None:
-        self._configure_llm(enabled=False)
+    def test_manual_triage_twice_conflicts(self) -> None:
         case_id = self._ingest()
         status, _ = self._request("POST", f"/v1/cases/{case_id}/triage", {})
         self.assertEqual(status, 202)
         status, payload = self._request("POST", f"/v1/cases/{case_id}/triage", {})
+        self.assertEqual(status, 409)
+        self.assertEqual(payload["error"]["code"], "CONFLICT")
+
+    def test_agent_triage_after_manual_triage_conflicts(self) -> None:
+        self._configure_llm()
+        case_id = self._ingest()
+        status, _ = self._request("POST", f"/v1/cases/{case_id}/triage", {})
+        self.assertEqual(status, 202)
+        status, payload = self._request(
+            "POST", f"/v1/cases/{case_id}/agent/triage", {}
+        )
         self.assertEqual(status, 409)
         self.assertEqual(payload["error"]["code"], "CONFLICT")
 

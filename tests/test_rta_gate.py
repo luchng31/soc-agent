@@ -5,7 +5,7 @@ import os
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from app_bare import rta
+from soc_agent.domain import rta
 
 
 def _action() -> dict:

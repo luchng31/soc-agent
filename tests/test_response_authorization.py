@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app_bare.actions import (
+from soc_agent.domain.actions import (
     CaseClosed,
     IdempotencyConflict,
     InvalidTransition,
@@ -21,24 +21,24 @@ from app_bare.actions import (
     approve_action,
     execute_action,
     get_action,
-    open_w5_db,
+    open_action_db,
     propose_action,
     rollback_action,
 )
-from app_bare.scenario_runner import run_scenario
-from app_bare.server import now_iso, verify_chain
+from soc_agent.scenario_runner import run_scenario
+from soc_agent.core import now_iso, verify_chain
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-W4_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+EXCYTIN_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 
 
-class W5RtaTest(unittest.TestCase):
+class ResponseAuthorizationTest(unittest.TestCase):
     def setUp(self) -> None:
         self._saved_gate_env = os.environ.get("SOC_L1_MIN_PLATFORM_GROUPS")
         os.environ["SOC_L1_MIN_PLATFORM_GROUPS"] = "1"
         self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tmp.name) / "w5.db"
-        self.result = run_scenario(self.db_path, W4_SCENARIO)
+        self.db_path = Path(self.tmp.name) / "response.db"
+        self.result = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.assertTrue(self.result["passed"])
         self.claims = {
             item["claim_key"]: item["claim_id"]
@@ -46,7 +46,7 @@ class W5RtaTest(unittest.TestCase):
         }
         self.case_id = self.result["case_id"]
         self.snapshot = self.result["evidence_snapshot_hash"]
-        self.conn = open_w5_db(self.db_path)
+        self.conn = open_action_db(self.db_path)
 
     def tearDown(self) -> None:
         self._restore_gate(self._saved_gate_env)
@@ -92,7 +92,7 @@ class W5RtaTest(unittest.TestCase):
             self.conn,
             self.case_id,
             self._spec(claim_key, action_type, risk_tier, target, **kwargs),
-            trace_id="test:w5",
+            trace_id="test:response",
         )
 
     def _set_claim_confidence(self, claim_key: str, value: float) -> None:
@@ -115,22 +115,23 @@ class W5RtaTest(unittest.TestCase):
         self.assertIsNone(action["approval"])
 
         executed = execute_action(
-            self.conn, action["action_id"], trace_id="test:w5"
+            self.conn, action["action_id"], trace_id="test:response"
         )
         self.assertEqual(executed["status"], "executed")
         self.assertTrue(executed["executed_at"])
 
     def test_l1_gate_blocks_single_platform_group_by_default(self) -> None:
-        saved = os.environ.get("SOC_L1_MIN_PLATFORM_GROUPS")
-        os.environ.pop("SOC_L1_MIN_PLATFORM_GROUPS", None)
-        self.addCleanup(self._restore_gate, saved)
-        target = {"type": "ip", "value": "198.51.100.45"}
-        action = self._propose("c2_remote_ip", "block_ip", "L1", target)
-        self.assertEqual(action["status"], "blocked_by_policy")
-        self.assertFalse(action["policy"]["allow"])
-        self.assertEqual(
-            action["policy"]["reason"], "l1_platform_groups_insufficient"
-        )
+        saved = os.environ.pop("SOC_L1_MIN_PLATFORM_GROUPS", None)
+        try:
+            target = {"type": "ip", "value": "198.51.100.45"}
+            action = self._propose("c2_remote_ip", "block_ip", "L1", target)
+            self.assertEqual(action["status"], "blocked_by_policy")
+            self.assertFalse(action["policy"]["allow"])
+            self.assertEqual(
+                action["policy"]["reason"], "l1_platform_groups_insufficient"
+            )
+        finally:
+            self._restore_gate(saved)
 
     def test_l1_is_auto_approved_executed_and_rolled_back(self) -> None:
         target = {"type": "ip", "value": "198.51.100.45"}
@@ -141,7 +142,7 @@ class W5RtaTest(unittest.TestCase):
         self.assertIsNone(action["approval"])
 
         executed = execute_action(
-            self.conn, action["action_id"], trace_id="test:w5"
+            self.conn, action["action_id"], trace_id="test:response"
         )
         self.assertEqual(executed["status"], "executed")
         rolled_back = rollback_action(
@@ -149,7 +150,7 @@ class W5RtaTest(unittest.TestCase):
             action["action_id"],
             reason="rules rolled back",
             idempotency_key=uuid.uuid4().hex,
-            trace_id="test:w5",
+            trace_id="test:response",
         )
         self.assertEqual(rolled_back["status"], "rolled_back")
         self.assertTrue(rolled_back["rolled_back_at"])
@@ -164,7 +165,7 @@ class W5RtaTest(unittest.TestCase):
         )
         self.assertEqual(action["status"], "pending_approval")
         with self.assertRaises(PolicyDenied) as caught:
-            execute_action(self.conn, action["action_id"], trace_id="test:w5")
+            execute_action(self.conn, action["action_id"], trace_id="test:response")
         self.assertEqual(caught.exception.reason, "action_status_not_approved")
 
         approved = approve_action(
@@ -174,17 +175,40 @@ class W5RtaTest(unittest.TestCase):
             decision="approved",
             evidence_snapshot_hash=self.snapshot,
             reason="contain the host",
-            trace_id="test:w5",
+            trace_id="test:response",
         )
         self.assertEqual(approved["status"], "approved")
         self.assertEqual(approved["approval"]["status"], "approved")
 
         executed = execute_action(
-            self.conn, action["action_id"], trace_id="test:w5"
+            self.conn, action["action_id"], trace_id="test:response"
         )
         self.assertEqual(executed["status"], "executed")
 
-    def test_l2_self_approval_allowed_and_snapshot_mismatch_denied(self) -> None:
+    def test_policy_guard_blocks_propose_and_is_called(self) -> None:
+        calls: list[str] = []
+
+        def guard(operation, action, claim, case, approval):
+            calls.append(operation)
+            return {"allow": False, "reason": "external_deny", "engine": "test"}
+
+        action = propose_action(
+            self.conn,
+            self.case_id,
+            self._spec(
+                "c2_remote_ip",
+                "block_ip",
+                "L1",
+                {"type": "ip", "value": "198.51.100.45"},
+            ),
+            trace_id="test:response",
+            policy_guard=guard,
+        )
+        self.assertEqual(calls, ["propose"])
+        self.assertEqual(action["status"], "blocked_by_policy")
+        self.assertEqual(action["policy"]["reason"], "opa:external_deny")
+
+    def test_l2_self_approval_denied_and_snapshot_mismatch_denied(self) -> None:
         self._set_claim_confidence("c1_process_injection", 0.5)
         action = self._propose(
             "c1_process_injection",
@@ -193,16 +217,27 @@ class W5RtaTest(unittest.TestCase):
             {"type": "host", "value": "win10e"},
             requested_by="user:alice",
         )
+        with self.assertRaises(PolicyDenied) as caught:
+            approve_action(
+                self.conn,
+                action["action_id"],
+                approver="user:alice",
+                decision="approved",
+                evidence_snapshot_hash=self.snapshot,
+                trace_id="test:response",
+            )
+        self.assertEqual(caught.exception.reason, "self_approval_forbidden")
+
         approved = approve_action(
             self.conn,
             action["action_id"],
-            approver="user:alice",
+            approver="user:bob",
             decision="approved",
             evidence_snapshot_hash=self.snapshot,
-            trace_id="test:w5",
+            trace_id="test:response",
         )
         self.assertEqual(approved["status"], "approved")
-        self.assertEqual(approved["approval"]["approver"], "user:alice")
+        self.assertEqual(approved["approval"]["approver"], "user:bob")
 
         second = self._propose(
             "c1_process_injection",
@@ -217,7 +252,7 @@ class W5RtaTest(unittest.TestCase):
                 approver="user:bob",
                 decision="approved",
                 evidence_snapshot_hash="sha256:" + "f" * 64,
-                trace_id="test:w5",
+                trace_id="test:response",
             )
         self.assertEqual(caught.exception.reason, "evidence_snapshot_mismatch")
 
@@ -236,7 +271,7 @@ class W5RtaTest(unittest.TestCase):
             approver="user:bob",
             decision="approved",
             evidence_snapshot_hash=self.snapshot,
-            trace_id="test:w5",
+            trace_id="test:response",
             now=approved_at,
         )
         self.assertIsNotNone(approved["approval"]["expires_at"])
@@ -244,7 +279,7 @@ class W5RtaTest(unittest.TestCase):
             execute_action(
                 self.conn,
                 action["action_id"],
-                trace_id="test:w5",
+                trace_id="test:response",
                 now=approved_at + timedelta(minutes=31),
             )
         self.assertEqual(caught.exception.reason, "approval_expired")
@@ -264,7 +299,7 @@ class W5RtaTest(unittest.TestCase):
         from unittest.mock import patch
 
         with patch(
-            "app_bare.actions._platform_source_groups",
+            "soc_agent.domain.actions._platform_source_groups",
             return_value=["edr", "ndr"],
         ):
             action = self._propose(
@@ -292,7 +327,7 @@ class W5RtaTest(unittest.TestCase):
         from unittest.mock import patch
 
         with patch(
-            "app_bare.actions._platform_source_groups",
+            "soc_agent.domain.actions._platform_source_groups",
             return_value=["edr", "ndr"],
         ):
             action = self._propose(
@@ -306,16 +341,16 @@ class W5RtaTest(unittest.TestCase):
         self.assertIsNone(action["approval"])
 
         with self.assertRaises(PolicyDenied) as caught:
-            execute_action(self.conn, action["action_id"], trace_id="test:w5")
+            execute_action(self.conn, action["action_id"], trace_id="test:response")
         self.assertEqual(caught.exception.reason, "action_status_not_approved")
 
     def test_l2_auto_approval_downgrades_when_false_positive_is_active(self) -> None:
         from unittest.mock import patch
 
         with patch(
-            "app_bare.actions.fp_registry.has_active_fp", return_value=True
+            "soc_agent.domain.actions.fp_registry.has_active_fp", return_value=True
         ), patch(
-            "app_bare.actions._platform_source_groups",
+            "soc_agent.domain.actions._platform_source_groups",
             return_value=["edr", "ndr"],
         ):
             action = self._propose(
@@ -396,25 +431,25 @@ class W5RtaTest(unittest.TestCase):
                 self.conn,
                 action["action_id"],
                 idempotency_key=uuid.uuid4().hex,
-                trace_id="test:w5",
+                trace_id="test:response",
             )
         executed = execute_action(
-            self.conn, action["action_id"], trace_id="test:w5"
+            self.conn, action["action_id"], trace_id="test:response"
         )
         self.assertEqual(executed["status"], "executed")
         with self.assertRaises(PolicyDenied) as caught:
-            execute_action(self.conn, action["action_id"], trace_id="test:w5")
+            execute_action(self.conn, action["action_id"], trace_id="test:response")
         self.assertEqual(caught.exception.reason, "action_status_not_approved")
         self.assertIsNone(get_action(self.conn, "not-an-action"))
 
-    def test_w5_audit_events_keep_the_chain_valid(self) -> None:
+    def test_audit_events_keep_the_chain_valid(self) -> None:
         l1 = self._propose(
             "c2_remote_ip",
             "block_ip",
             "L1",
             {"type": "ip", "value": "198.51.100.45"},
         )
-        execute_action(self.conn, l1["action_id"], trace_id="test:w5")
+        execute_action(self.conn, l1["action_id"], trace_id="test:response")
         self._propose(
             "c1_process_injection",
             "wipe_host",
@@ -528,17 +563,17 @@ class W5RtaTest(unittest.TestCase):
                 approver="user:bob",
                 decision="approved",
                 evidence_snapshot_hash=self.snapshot,
-                trace_id="test:w5",
+                trace_id="test:response",
             )
         with self.assertRaises(CaseClosed):
-            execute_action(self.conn, action["action_id"], trace_id="test:w5")
+            execute_action(self.conn, action["action_id"], trace_id="test:response")
         with self.assertRaises(CaseClosed):
             rollback_action(
                 self.conn,
                 action["action_id"],
                 reason="after close",
                 idempotency_key="rollback-frozen-1",
-                trace_id="test:w5",
+                trace_id="test:response",
             )
 
 

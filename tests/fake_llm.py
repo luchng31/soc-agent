@@ -10,7 +10,7 @@ import hashlib
 import json
 import uuid
 
-from app_w6.agent.llm import LlmResult, LlmUsage
+from soc_agent.agent.llm import LlmResult, LlmUsage
 
 TRIAGE_OUTPUT = {
     "severity": "high",

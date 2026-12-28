@@ -10,15 +10,15 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from app_bare import investigator
-from app_bare import llm
-from app_bare import server as core
-from app_bare.evidence import parse_iso
-from app_bare.investigator import run_investigation
-from app_bare.scenario_runner import run_scenario
+from soc_agent.domain import loghub_investigator as investigator
+from soc_agent.domain import llm_config as llm
+from soc_agent import core
+from soc_agent.domain.evidence import parse_iso
+from soc_agent.domain.loghub_investigator import run_investigation
+from soc_agent.scenario_runner import run_scenario
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-W4_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+EXCYTIN_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 
 
 def _plan_json(sources: list[str], window_minutes: int = 90) -> str:
@@ -55,7 +55,7 @@ class PlannerTest(unittest.TestCase):
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        scenario = run_scenario(self.db_path, W4_SCENARIO)
+        scenario = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.assertTrue(scenario["passed"])
         self.case_id = scenario["case_id"]
         self._saved_env = {
@@ -64,8 +64,10 @@ class PlannerTest(unittest.TestCase):
                 "SOC_LOGHUB_URL",
                 "SOC_INVESTIGATION_SOURCES",
                 "SOC_INVESTIGATION_WINDOW_MINUTES",
+                "SOC_LLM_API_KEY",
             )
         }
+        os.environ["SOC_LLM_API_KEY"] = "sk-test"
         os.environ["SOC_LOGHUB_URL"] = "http://loghub.test"
         os.environ["SOC_INVESTIGATION_SOURCES"] = "edr,ndr,identity,waf"
         os.environ["SOC_INVESTIGATION_WINDOW_MINUTES"] = "30"

@@ -6,21 +6,21 @@ import unittest
 from pathlib import Path
 
 from adapters.excytin import build_scenario
-from app_bare.evidence import open_w3_db
-from app_bare.scenario_runner import run_scenario
-from app_bare.server import verify_chain
+from soc_agent.domain.evidence import open_evidence_db
+from soc_agent.scenario_runner import run_scenario
+from soc_agent.core import verify_chain
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-SCENARIO_PATH = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+SCENARIO_PATH = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 INCIDENT_DIR = Path(
-    "/tmp/w4-excytin/data_anonymized/incidents/incident_38"
+    "/tmp/excytin/data_anonymized/incidents/incident_38"
 )
 
 
-class W4ExCyTInScenarioTest(unittest.TestCase):
+class ExCyTInScenarioTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tempdir.name) / "w4.db"
+        self.db_path = Path(self.tempdir.name) / "excytin.db"
         self.scenario = json.loads(SCENARIO_PATH.read_text(encoding="utf-8"))
         self.result = run_scenario(self.db_path, SCENARIO_PATH)
 
@@ -57,7 +57,7 @@ class W4ExCyTInScenarioTest(unittest.TestCase):
         )
 
     def test_evidence_and_claims_persisted(self) -> None:
-        conn = open_w3_db(self.db_path)
+        conn = open_evidence_db(self.db_path)
         try:
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 16
@@ -80,7 +80,7 @@ class W4ExCyTInScenarioTest(unittest.TestCase):
             conn.close()
 
     def test_audit_chain(self) -> None:
-        conn = open_w3_db(self.db_path)
+        conn = open_evidence_db(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT * FROM audit_events WHERE case_id = ? ORDER BY event_seq",

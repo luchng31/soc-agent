@@ -10,12 +10,12 @@ import unittest
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from app_w6.config import load_settings
-from app_w6.execution import (
+from soc_agent.config import load_settings
+from soc_agent.execution import (
     ActuationRequest,
     ExecutionConfigError,
     HttpGatewayActuator,
-    SimulatedActuator,
+    UnconfiguredActuator,
     build_actuator,
 )
 
@@ -86,14 +86,15 @@ class ExecutionTest(unittest.TestCase):
             idempotency_key="idem-12345678",
         )
 
-    def test_simulated_actuator_is_the_default(self) -> None:
-        actuator = SimulatedActuator()
+    def test_unconfigured_actuator_fails_explicitly(self) -> None:
+        actuator = UnconfiguredActuator()
         result = actuator.apply(self.request)
-        self.assertTrue(result.ok)
-        self.assertEqual(result.mode, "simulated")
-        self.assertEqual(result.external_id, "simulated:act-1")
-        self.assertTrue(actuator.rollback(self.request).ok)
-        self.assertEqual(actuator.health()["status"], "ok")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.mode, "unconfigured")
+        self.assertEqual(result.error, "execution_gateway_not_configured")
+        self.assertFalse(actuator.rollback(self.request).ok)
+        self.assertEqual(actuator.health()["status"], "error")
+        self.assertFalse(actuator.supports("block_ip"))
 
     def test_gateway_sends_signed_idempotent_request(self) -> None:
         actuator = HttpGatewayActuator(
@@ -142,14 +143,18 @@ class ExecutionTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("http_500", result.error or "")
 
-    def test_factory_requires_gateway_url(self) -> None:
-        settings = replace(load_settings(), execution_mode="gateway", execution_gateway_url="")
+    def test_factory_returns_unconfigured_without_gateway_url(self) -> None:
+        settings = replace(
+            load_settings(), execution_mode="gateway", execution_gateway_url=""
+        )
+        actuator = build_actuator(settings)
+        self.assertIsInstance(actuator, UnconfiguredActuator)
+        self.assertFalse(actuator.apply(self.request).ok)
+
+    def test_factory_rejects_simulated_mode(self) -> None:
+        settings = replace(load_settings(), execution_mode="simulated")
         with self.assertRaises(ExecutionConfigError):
             build_actuator(settings)
-
-    def test_factory_builds_simulated_by_default(self) -> None:
-        settings = replace(load_settings(), execution_mode="simulated")
-        self.assertIsInstance(build_actuator(settings), SimulatedActuator)
 
 
 if __name__ == "__main__":

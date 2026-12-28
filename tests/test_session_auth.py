@@ -19,8 +19,8 @@ class SessionAuthTest(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
 
-        from app_w6.config import load_settings
-        from app_w6.main import create_app
+        from soc_agent.config import load_settings
+        from soc_agent.main import create_app
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -29,7 +29,12 @@ class SessionAuthTest(unittest.TestCase):
             db_url="",
             db_path=str(Path(self.tmp.name) / "session.db"),
             auth_mode="static",
+            analyst_token="bare-analyst-alpha7",
+            approver_token="bare-approver-beta3",
+            admin_token="bare-admin-gamma9",
+            service_token="bare-service-delta4",
             session_secret="session-test-secret-at-least-32-bytes",
+            session_cookie_secure=False,
             neo4j_enabled=False,
             redis_enabled=False,
             minio_enabled=False,

@@ -17,24 +17,24 @@ AGENT_AVAILABLE = importlib.util.find_spec("pydantic") is not None
 LANGGRAPH_AVAILABLE = importlib.util.find_spec("langgraph") is not None
 
 if AGENT_AVAILABLE:
-    from app_bare import server as core
-    from app_w6.agent.checkpoint import (
+    from soc_agent import core
+    from soc_agent.agent.checkpoint import (
         CheckpointConflict,
         checkpoint_target,
         open_checkpointer,
         setup_checkpointer,
         verify_resume_version,
     )
-    from app_w6.agent.llm import (
+    from soc_agent.agent.llm import (
         LlmError,
         LlmNotConfigured,
         LlmSchemaError,
         OpenAICompatibleClient,
     )
-    from app_w6.agent.nodes.triage import TriageConflict, run_triage
-    from app_w6.agent.recovery import mark_needs_human
-    from app_w6.agent.state import TriageOutput
-    from app_w6.config import load_settings
+    from soc_agent.agent.nodes.triage import TriageConflict, run_triage
+    from soc_agent.agent.recovery import mark_needs_human
+    from soc_agent.agent.state import TriageOutput
+    from soc_agent.config import load_settings
     from fake_llm import TRIAGE_OUTPUT, FakeLlm
 
 
@@ -101,7 +101,7 @@ class TriageNodeTest(unittest.TestCase):
             "VALUES (?, ?, 'new', ?, NULL, ?, ?)",
             (
                 case_id,
-                "w6-tests: Suspicious PowerShell",
+                "service-tests: Suspicious PowerShell",
                 "high",
                 timestamp,
                 timestamp,
@@ -116,7 +116,7 @@ class TriageNodeTest(unittest.TestCase):
             (
                 alert_id,
                 case_id,
-                "w6-tests",
+                "service-tests",
                 "edr",
                 "test-001",
                 "Suspicious PowerShell",
@@ -145,7 +145,7 @@ class TriageNodeTest(unittest.TestCase):
             "trace-unit",
             "user:analyst",
             "alert.ingested",
-            {"alert_id": alert_id, "source": "w6-tests"},
+            {"alert_id": alert_id, "source": "service-tests"},
         )
         self.conn.execute("COMMIT")
         return case_id
@@ -375,7 +375,7 @@ class TriageNodeTest(unittest.TestCase):
 
     @unittest.skipUnless(LANGGRAPH_AVAILABLE, "langgraph is not installed")
     def test_graph_runs_triage(self) -> None:
-        from app_w6.agent.graph import run_agent_triage
+        from soc_agent.agent.graph import run_agent_triage
 
         case_id = self._create_case()
         result = run_agent_triage(
@@ -392,7 +392,7 @@ class TriageNodeTest(unittest.TestCase):
         self.assertEqual(result["step"], 2)
 
     def test_stale_checkpoint_is_not_resumed(self) -> None:
-        from app_w6.agent.graph import run_agent_triage
+        from soc_agent.agent.graph import run_agent_triage
 
         case_id = self._create_case()
         self.conn.execute(
@@ -407,7 +407,7 @@ class TriageNodeTest(unittest.TestCase):
                 raise AssertionError("stale checkpoint must not invoke the graph")
 
         with mock.patch(
-            "app_w6.agent.graph.build_graph", return_value=FakeGraph()
+            "soc_agent.agent.graph.build_graph", return_value=FakeGraph()
         ):
             with self.assertRaises(CheckpointConflict):
                 run_agent_triage(
@@ -472,7 +472,7 @@ class TriageNodeTest(unittest.TestCase):
         client = OpenAICompatibleClient(self.settings)
         client._client = fake
 
-        with mock.patch("app_w6.agent.llm.time.sleep"):
+        with mock.patch("soc_agent.agent.llm.time.sleep"):
             result = client.complete_json(
                 system_prompt="system",
                 user_prompt="user",
@@ -505,7 +505,7 @@ class TriageNodeTest(unittest.TestCase):
         client = OpenAICompatibleClient(self.settings)
         client._client = fake
 
-        with mock.patch("app_w6.agent.llm.time.sleep"):
+        with mock.patch("soc_agent.agent.llm.time.sleep"):
             with self.assertRaises(LlmError):
                 client.complete_json(
                     system_prompt="system",

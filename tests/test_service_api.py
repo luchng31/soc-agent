@@ -1,4 +1,4 @@
-"""Contract tests for the W6 FastAPI surface.
+"""Contract tests for the FastAPI service surface.
 
 The suite runs with SQLite and every external adapter disabled, so it is
 dependency-free apart from FastAPI itself.  In the container image the same
@@ -9,8 +9,10 @@ are skipped rather than failing the research mirror.
 from __future__ import annotations
 
 import importlib.util
+import os
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -30,7 +32,7 @@ except ImportError:  # pragma: no cover - only when agent deps are absent
 def _alert_payload(alert_id: str | None = None) -> dict:
     return {
         "alert_id": alert_id or str(uuid.uuid4()),
-        "source": "w6-tests",
+        "source": "service-tests",
         "source_type": "edr",
         "rule_id": "test-001",
         "title": "Suspicious PowerShell",
@@ -46,20 +48,24 @@ def _alert_payload(alert_id: str | None = None) -> dict:
 
 
 @unittest.skipUnless(FASTAPI_AVAILABLE, "FastAPI/httpx are not installed")
-class W6ApiTest(unittest.TestCase):
+class ServiceApiTest(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
 
-        from app_w6.config import load_settings
-        from app_w6.main import create_app
+        from soc_agent.config import load_settings
+        from soc_agent.main import create_app
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         settings = replace(
             load_settings(),
             db_url="",
-            db_path=str(Path(self.tmp.name) / "w6.db"),
+            db_path=str(Path(self.tmp.name) / "service.db"),
             auth_mode="static",
+            analyst_token="bare-analyst-alpha7",
+            approver_token="bare-approver-beta3",
+            admin_token="bare-admin-gamma9",
+            service_token="bare-service-delta4",
             neo4j_enabled=False,
             redis_enabled=False,
             minio_enabled=False,
@@ -115,7 +121,7 @@ class W6ApiTest(unittest.TestCase):
 
         triage = self.client.post(
             f"/v1/cases/{first_body['case_id']}/triage",
-            json={"priority": "high"},
+            json={},
             headers=self.headers,
         )
         self.assertEqual(triage.status_code, 202, triage.text)
@@ -123,7 +129,7 @@ class W6ApiTest(unittest.TestCase):
 
         conflict = self.client.post(
             f"/v1/cases/{first_body['case_id']}/triage",
-            json={"priority": "high"},
+            json={},
             headers=self.headers,
         )
         self.assertEqual(conflict.status_code, 409)
@@ -134,7 +140,7 @@ class W6ApiTest(unittest.TestCase):
         case_id = created["case_id"]
         triage = self.client.post(
             f"/v1/cases/{case_id}/triage",
-            json={"priority": "urgent"},
+            json={},
             headers=self.headers,
         )
         self.assertEqual(triage.status_code, 202, triage.text)
@@ -201,7 +207,7 @@ class W6ApiTest(unittest.TestCase):
         created = self._create_case()
         response = self.client.post(
             f"/v1/cases/{created['case_id']}/triage",
-            json={"priority": "normal"},
+            json={},
             headers={"Authorization": "Bearer bare-approver-beta3"},
         )
         self.assertEqual(response.status_code, 403)
@@ -288,7 +294,7 @@ class W6ApiTest(unittest.TestCase):
         case_id = created["case_id"]
         manual = self.client.post(
             f"/v1/cases/{case_id}/triage",
-            json={"priority": "high"},
+            json={},
             headers=self.headers,
         )
         self.assertEqual(manual.status_code, 202, manual.text)
@@ -342,26 +348,30 @@ class W6ApiTest(unittest.TestCase):
         self.assertEqual(invalid.json()["error"]["code"], "VALIDATION_ERROR")
 
     def test_llm_config_masking_and_validation(self) -> None:
-        response = self.client.get("/v1/llm/config", headers=self.headers)
+        with mock.patch.dict(os.environ, {"SOC_LLM_API_KEY": ""}):
+            response = self.client.get("/v1/llm/config", headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertFalse(response.json()["api_key_set"])
 
-        saved = self.client.post(
-            "/v1/llm/config",
-            json={
-                "base_url": "https://llm.test/v1",
-                "api_key": "sk-secret-9ab2",
-                "model": "test-model",
-                "enabled": True,
-            },
-            headers=self.headers,
-        )
-        self.assertEqual(saved.status_code, 200, saved.text)
-        self.assertEqual(saved.json()["api_key"], "***9ab2")
-        self.assertTrue(saved.json()["api_key_set"])
+        with mock.patch.dict(
+            os.environ, {"SOC_LLM_API_KEY": "sk-secret-9ab2"}
+        ):
+            saved = self.client.post(
+                "/v1/llm/config",
+                json={
+                    "base_url": "https://llm.test/v1",
+                    "api_key": "sk-secret-9ab2",
+                    "model": "test-model",
+                    "enabled": True,
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["api_key"], "***9ab2")
+            self.assertTrue(saved.json()["api_key_set"])
 
-        fetched = self.client.get("/v1/llm/config", headers=self.headers)
-        self.assertEqual(fetched.json()["api_key"], "***9ab2")
+            fetched = self.client.get("/v1/llm/config", headers=self.headers)
+            self.assertEqual(fetched.json()["api_key"], "***9ab2")
 
         invalid = self.client.post(
             "/v1/llm/config", json={"temperature": 9}, headers=self.headers

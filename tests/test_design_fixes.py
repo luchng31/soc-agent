@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-from app_bare import server as core
-from app_bare.rta import resolve_target
-from app_w6.jobs import case_reentry_status
+from soc_agent import core
+from soc_agent.domain.rta import resolve_target
+from soc_agent.jobs import case_reentry_status
 
 
 def _db() -> tuple[Any, Any]:
@@ -48,13 +48,13 @@ class _DbMixin(unittest.TestCase):
 
 
 class CaseReentryGuardTest(_DbMixin):
-    def test_terminal_and_inflight_states_block_reentry(self) -> None:
-        for status in ("closed", "contained", "investigating", "verifying"):
+    def test_terminal_and_human_gated_states_block_reentry(self) -> None:
+        for status in ("closed", "contained", "needs_human", "awaiting_approval"):
             case_id = self._case(status)
             self.assertEqual(case_reentry_status(self.conn, case_id), status)
 
     def test_runnable_states_allow_reentry(self) -> None:
-        for status in ("new", "triaged", "needs_human", "awaiting_approval"):
+        for status in ("new", "triaged", "investigating", "verifying"):
             case_id = self._case(status)
             self.assertIsNone(case_reentry_status(self.conn, case_id))
 
@@ -62,10 +62,36 @@ class CaseReentryGuardTest(_DbMixin):
         self.assertIsNone(case_reentry_status(self.conn, str(uuid.uuid4())))
 
 
+class StatusMachineTest(_DbMixin):
+    def test_restart_preserves_workflow_statuses(self) -> None:
+        ids = {}
+        for status in ("triaged", "verifying", "needs_human"):
+            ids[status] = self._case(status)
+        core.init_full_db(self.db_path)
+        for status, case_id in ids.items():
+            row = self.conn.execute(
+                "SELECT status FROM cases WHERE id = ?", (case_id,)
+            ).fetchone()
+            self.assertEqual(str(row["status"]), status)
+
+    def test_mark_verifying_from_new_and_triaged(self) -> None:
+        from soc_agent.jobs import mark_verifying
+
+        for source in ("new", "triaged", "investigating"):
+            case_id = self._case(source)
+            self.assertTrue(
+                mark_verifying(self.conn, case_id, "trace", "test:actor")
+            )
+            row = self.conn.execute(
+                "SELECT status FROM cases WHERE id = ?", (case_id,)
+            ).fetchone()
+            self.assertEqual(str(row["status"]), "verifying")
+
+
 class JobLockTest(unittest.TestCase):
     def setUp(self) -> None:
-        from app_w6.config import Settings
-        from app_w6.services.queue import InvestigationQueue
+        from soc_agent.config import Settings
+        from soc_agent.services.queue import InvestigationQueue
 
         self.settings = Settings(redis_enabled=True)
         self.queue = InvestigationQueue(self.settings)
@@ -121,15 +147,15 @@ class ResolveTargetScopeTest(unittest.TestCase):
 
 class GraphDirtyTrackingTest(unittest.TestCase):
     def _services(self, redis_enabled: bool) -> Any:
-        from app_w6.config import Settings
-        from app_w6.services import Services
+        from soc_agent.config import Settings
+        from soc_agent.services import Services
 
         settings = Settings(redis_enabled=redis_enabled)
         return Services.build(settings)
 
     def test_failed_sync_marks_case_dirty(self) -> None:
-        from app_w6.jobs import sync_case_safe
-        from app_w6.services.graph import GraphUnavailable
+        from soc_agent.jobs import sync_case_safe
+        from soc_agent.services.graph import GraphUnavailable
 
         services = self._services(redis_enabled=True)
         services.graph = MagicMock()
@@ -145,8 +171,8 @@ class GraphDirtyTrackingTest(unittest.TestCase):
         fake.sadd.assert_called_once_with("soc:graph:dirty", "case-1")
 
     def test_disabled_queue_skips_dirty_marking(self) -> None:
-        from app_w6.jobs import sync_case_safe
-        from app_w6.services.graph import GraphUnavailable
+        from soc_agent.jobs import sync_case_safe
+        from soc_agent.services.graph import GraphUnavailable
 
         services = self._services(redis_enabled=False)
         services.graph = MagicMock()

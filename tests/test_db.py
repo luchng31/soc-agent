@@ -12,9 +12,9 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from app_bare import case_ops
-from app_bare import db
-from app_bare import server as core
+from soc_agent.domain import case_ops
+from soc_agent.infra import db
+from soc_agent import core
 
 
 class TranslationTest(unittest.TestCase):

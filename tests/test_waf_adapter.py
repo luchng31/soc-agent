@@ -23,8 +23,8 @@ from adapters.waf import (
     validate_alert_contract,
     write_alerts,
 )
-from app_bare.evidence import SOURCE_GROUP_BY_TYPE
-from app_bare.server import (
+from soc_agent.domain.evidence import SOURCE_GROUP_BY_TYPE
+from soc_agent.core import (
     ENTITY_ROLES,
     ENTITY_TYPES,
     SEVERITIES,

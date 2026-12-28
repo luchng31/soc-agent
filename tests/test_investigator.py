@@ -11,6 +11,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -19,13 +20,12 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app_bare import server as core
-from app_bare.app import LocalHandler
-from app_bare.auth import ANALYST_TOKEN, APPROVER_TOKEN
-from app_bare.scenario_runner import run_scenario
+from soc_agent import core
+from http_harness import ANALYST_TOKEN, APPROVER_TOKEN, FastApiTestServer
+from soc_agent.scenario_runner import run_scenario
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-W4_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+EXCYTIN_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 
 ENV_KEYS = (
     "SOC_LOGHUB_URL",
@@ -259,7 +259,7 @@ class InvestigatorApiTest(unittest.TestCase):
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        self.scenario = run_scenario(self.db_path, W4_SCENARIO)
+        self.scenario = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.assertTrue(self.scenario["passed"])
         self.scenario_case_id = self.scenario["case_id"]
 
@@ -271,17 +271,12 @@ class InvestigatorApiTest(unittest.TestCase):
         self.fake = FakeLoghub()
         self.addCleanup(self.fake.close)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.httpd.server_address
-        self.base = f"http://{host}:{port}"
+        self.server = FastApiTestServer(self.db_path)
+        self.server.__enter__()
+        self.base = self.server.base
 
     def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
+        self.server.__exit__(None, None, None)
         core.DB_PATH = self.original_db
         self.tmp.cleanup()
 
@@ -399,8 +394,8 @@ class InvestigatorApiTest(unittest.TestCase):
     def test_unset_platform_url_returns_503(self) -> None:
         status, payload = self._investigate(self.scenario_case_id)
         self.assertEqual(status, 503, payload)
-        self.assertEqual(payload["error"]["code"], "VALIDATION_ERROR")
-        self.assertEqual(payload["error"]["message"], "investigator not configured")
+        self.assertEqual(payload["error"]["code"], "INVESTIGATOR_NOT_CONFIGURED")
+        self.assertEqual(payload["error"]["message"], "SOC_LOGHUB_URL is unset")
 
     def test_auth_and_role_gates(self) -> None:
         status, payload = self._investigate(self.scenario_case_id, token=None)
@@ -568,7 +563,20 @@ class InvestigatorApiTest(unittest.TestCase):
 
     def test_auto_trigger_runs_once_and_dedup_does_not_trigger(self) -> None:
         os.environ["SOC_LOGHUB_URL"] = self.fake.base_url
-        os.environ["SOC_INVESTIGATION_AUTO"] = "1"
+        from soc_agent.config import load_settings
+        from soc_agent.system_settings import save_system_settings
+
+        conn = core.connect()
+        try:
+            save_system_settings(
+                conn,
+                load_settings(),
+                {"auto_investigation": True},
+                "test",
+            )
+            conn.commit()
+        finally:
+            conn.close()
         self.fake.dataset = [
             FakeLoghub.hit(
                 "edr",
@@ -593,8 +601,11 @@ class InvestigatorApiTest(unittest.TestCase):
         self.assertFalse(first["deduplicated"])
         case_id = first["case_id"]
 
-        # The inline auto-trigger completed before the 202 response.
+        deadline = time.monotonic() + 15
         case = self._case(case_id)
+        while len(case["claims"]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+            case = self._case(case_id)
         self.assertEqual(len(case["claims"]), 2)
         audit = self._audit(case_id)
         started = [
@@ -637,13 +648,13 @@ class InvestigatorApiTest(unittest.TestCase):
                 "edr",
                 "2024-06-26T15:49:45.000Z",
                 {"host": "vnevado-win11a", "process": "powershell.exe"},
-                "loghub://edr#w4-1",
+                "loghub://edr#excytin-1",
             ),
             FakeLoghub.hit(
                 "identity",
                 "2024-06-26T15:49:50.000Z",
                 {"host": "vnevado-win11a", "user": "nathans@vnevado.alpineskihouse.co"},
-                "loghub://identity#w4-1",
+                "loghub://identity#excytin-1",
             ),
         ]
         status, payload = self._investigate(self.scenario_case_id)
@@ -699,7 +710,7 @@ class InvestigatorApiTest(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(len(self.fake.requests), 3)
 
-        scenario = json.loads(W4_SCENARIO.read_text(encoding="utf-8"))
+        scenario = json.loads(EXCYTIN_SCENARIO.read_text(encoding="utf-8"))
         observed = [_parse_ts(item["alert"]["observed_at"]) for item in scenario["alerts"]]
         expected_window = {
             "from": _format_ts(min(observed) - timedelta(minutes=30)),
@@ -762,7 +773,7 @@ class InvestigatorApiTest(unittest.TestCase):
 
         status, payload = self._investigate(case_id)
         self.assertEqual(status, 502, payload)
-        self.assertEqual(payload["error"]["code"], "VALIDATION_ERROR")
+        self.assertEqual(payload["error"]["code"], "PLATFORM_UNAVAILABLE")
         self.assertTrue(payload["error"]["message"].startswith("platform unreachable"))
         self.assertIn("503", payload["error"]["message"])
 

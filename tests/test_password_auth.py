@@ -25,7 +25,7 @@ PASSWORD_HASH = hashlib.pbkdf2_hmac(
 
 class PasswordHashTest(unittest.TestCase):
     def test_from_env_hashes_credentials_and_verifies(self) -> None:
-        from app_w6.config import Settings
+        from soc_agent.config import Settings
 
         env = {"SOC_HUMAN_USERNAME": USERNAME, "SOC_HUMAN_PASSWORD": PASSWORD}
         with patch.dict(os.environ, env, clear=True):
@@ -36,8 +36,31 @@ class PasswordHashTest(unittest.TestCase):
         self.assertFalse(settings.verify_human_password("other", PASSWORD))
         self.assertNotIn(PASSWORD, repr(settings))
 
+    def test_human_users_json_parses_multiple_roles(self) -> None:
+        from soc_agent.config import Settings
+
+        env = {
+            "SOC_HUMAN_USERS_JSON": (
+                '[{"username": "alice", "password": "pw-alice-123",'
+                ' "role": "analyst"},'
+                ' {"username": "bob", "password": "pw-bob-12345",'
+                ' "role": "approver"}]'
+            )
+        }
+        with patch.dict(os.environ, env, clear=True):
+            settings = Settings.from_env()
+        self.assertEqual(
+            settings.human_identity("alice", "pw-alice-123"),
+            ("alice", "analyst"),
+        )
+        self.assertEqual(
+            settings.human_identity("bob", "pw-bob-12345"),
+            ("bob", "approver"),
+        )
+        self.assertIsNone(settings.human_identity("alice", "pw-bob-12345"))
+
     def test_without_credentials_no_human_login(self) -> None:
-        from app_w6.config import Settings
+        from soc_agent.config import Settings
 
         with patch.dict(os.environ, {}, clear=True):
             settings = Settings.from_env()
@@ -49,8 +72,8 @@ class PasswordAuthTest(unittest.TestCase):
     def _client(self, **overrides):
         from fastapi.testclient import TestClient
 
-        from app_w6.config import load_settings
-        from app_w6.main import create_app
+        from soc_agent.config import load_settings
+        from soc_agent.main import create_app
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -62,6 +85,8 @@ class PasswordAuthTest(unittest.TestCase):
             "human_password_salt": SALT,
             "human_password_hash": PASSWORD_HASH,
             "session_secret": "password-auth-test-secret-at-least-32",
+            "session_cookie_secure": False,
+            "service_token": "bare-service-delta4",
             "neo4j_enabled": False,
             "redis_enabled": False,
             "minio_enabled": False,
@@ -86,14 +111,15 @@ class PasswordAuthTest(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn("HttpOnly", response.headers.get("set-cookie", ""))
-        self.assertEqual(response.json()["role"], "admin")
+        self.assertEqual(response.json()["role"], "analyst")
         self.assertEqual(response.json()["source"], "password")
 
         me = client.get("/v1/me")
         self.assertEqual(me.status_code, 200, me.text)
         self.assertEqual(me.json()["actor_id"], "user:analyst")
         self.assertEqual(me.json()["source"], "session")
-        self.assertIn("action:approve", me.json()["permissions"])
+        self.assertNotIn("action:approve", me.json()["permissions"])
+        self.assertIn("action:propose", me.json()["permissions"])
 
     def test_wrong_password_is_rejected(self) -> None:
         client = self._client()
@@ -120,7 +146,9 @@ class PasswordAuthTest(unittest.TestCase):
         self.assertIn("agent:run", response.json()["permissions"])
 
     def test_login_requires_configured_account(self) -> None:
-        client = self._client(human_username="", human_password_hash=b"")
+        client = self._client(
+            human_username="", human_password_hash=b"", human_users=()
+        )
         response = client.post(
             "/v1/auth/session", json={"username": USERNAME, "password": PASSWORD}
         )

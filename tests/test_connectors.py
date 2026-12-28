@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 import uuid
 
-from app_w6.connectors import (
+from soc_agent.connectors import (
     ConnectorConfigError,
     ConnectorRegistry,
     WebhookConnector,

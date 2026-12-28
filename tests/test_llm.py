@@ -9,20 +9,18 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from app_bare import llm
-from app_bare import api_views
-from app_bare import server as core
-from app_bare.app import LocalHandler
-from app_bare.auth import ANALYST_TOKEN, APPROVER_TOKEN
-from app_bare.investigator import run_investigation
-from app_bare.scenario_runner import run_scenario
+from soc_agent.domain import llm_config as llm
+from soc_agent.domain import api_views
+from soc_agent import core
+from http_harness import ANALYST_TOKEN, APPROVER_TOKEN, FastApiTestServer
+from soc_agent.domain.loghub_investigator import run_investigation
+from soc_agent.scenario_runner import run_scenario
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-W4_SCENARIO = BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json"
+EXCYTIN_SCENARIO = BASE_DIR / "scenarios" / "excytin_38" / "scenario.json"
 
 
 def _completion_response(text: str, *, model: str = "test-model") -> dict:
@@ -55,24 +53,24 @@ class _FakeResponse:
 
 class LlmConfigApiTest(unittest.TestCase):
     def setUp(self) -> None:
+        env_patch = mock.patch.dict(
+            os.environ, {"SOC_LLM_API_KEY": "sk-secret-9ab2"}
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "app.db"
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        self.scenario = run_scenario(self.db_path, W4_SCENARIO)
+        self.scenario = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.assertTrue(self.scenario["passed"])
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.httpd.server_address
-        self.base = f"http://{host}:{port}"
+        self.server = FastApiTestServer(self.db_path)
+        self.server.__enter__()
+        self.base = self.server.base
 
     def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
+        self.server.__exit__(None, None, None)
         core.DB_PATH = self.original_db
         self.tmp.cleanup()
 
@@ -102,7 +100,8 @@ class LlmConfigApiTest(unittest.TestCase):
             return exc.code, json.loads(exc.read())
 
     def test_default_config_is_reported_masked(self) -> None:
-        status, payload = self._request("GET", "/v1/llm/config")
+        with mock.patch.dict(os.environ, {"SOC_LLM_API_KEY": ""}):
+            status, payload = self._request("GET", "/v1/llm/config")
         self.assertEqual(status, 200)
         self.assertFalse(payload["api_key_set"])
         self.assertEqual(payload["api_key"], "")
@@ -133,35 +132,36 @@ class LlmConfigApiTest(unittest.TestCase):
         self.assertEqual(fetched["api_key"], "***9ab2")
         self.assertEqual(fetched["user_agent"], "soc-agent-lab/1.0")
 
-    def test_blank_api_key_keeps_stored_value(self) -> None:
-        self._request(
-            "POST",
-            "/v1/llm/config",
-            {"base_url": "https://llm.test/v1", "api_key": "sk-first-abcd", "model": "m1"},
-        )
+        conn = core.connect()
+        try:
+            row = conn.execute(
+                "SELECT api_key FROM llm_config WHERE id = 1"
+            ).fetchone()
+            self.assertEqual(row["api_key"], "")
+        finally:
+            conn.close()
+
+    def test_api_key_patch_is_ignored_in_favour_of_environment(self) -> None:
         status, saved = self._request(
             "POST",
             "/v1/llm/config",
-            {"base_url": "https://llm2.test/v1", "model": "m2"},
+            {
+                "base_url": "https://llm.test/v1",
+                "api_key": "sk-first-abcd",
+                "model": "m1",
+            },
         )
         self.assertEqual(status, 200)
         self.assertTrue(saved["api_key_set"])
-        self.assertEqual(saved["api_key"], "***abcd")
-        self.assertEqual(saved["base_url"], "https://llm2.test/v1")
+        self.assertEqual(saved["api_key"], "***9ab2")
 
-    def test_dash_clears_stored_api_key(self) -> None:
-        self._request(
-            "POST",
-            "/v1/llm/config",
-            {"base_url": "https://llm.test/v1", "api_key": "sk-first-abcd", "model": "m1"},
-        )
+    def test_api_key_patch_cannot_clear_environment_key(self) -> None:
         status, saved = self._request(
             "POST", "/v1/llm/config", {"api_key": "-"}
         )
         self.assertEqual(status, 200)
-        self.assertFalse(saved["api_key_set"])
-        self.assertEqual(saved["api_key"], "")
-        self.assertEqual(saved["base_url"], "https://llm.test/v1")
+        self.assertTrue(saved["api_key_set"])
+        self.assertEqual(saved["api_key"], "***9ab2")
 
     def test_save_config_validation_errors(self) -> None:
         status, payload = self._request(
@@ -240,8 +240,9 @@ class LlmConfigApiTest(unittest.TestCase):
                 _completion_response('{"summary": "ok", "severity": "low"}')
             )
 
-        with mock.patch.object(llm.urllib.request, "urlopen", fake_urlopen):
-            result = llm.chat(core.connect(), [{"role": "user", "content": "hi"}])
+        with mock.patch.dict(os.environ, {"SOC_LLM_API_KEY": "sk-xyz"}):
+            with mock.patch.object(llm.urllib.request, "urlopen", fake_urlopen):
+                result = llm.chat(core.connect(), [{"role": "user", "content": "hi"}])
 
         self.assertEqual(captured["url"], "https://llm.test/v1/chat/completions")
         self.assertEqual(captured["body"]["model"], "test-model")
@@ -260,12 +261,17 @@ class LlmAnalysisTest(unittest.TestCase):
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        self.scenario = run_scenario(self.db_path, W4_SCENARIO)
+        self.scenario = run_scenario(self.db_path, EXCYTIN_SCENARIO)
         self.case_id = self.scenario["case_id"]
         self._saved_env = {
             key: os.environ.get(key)
-            for key in ("SOC_LOGHUB_URL", "SOC_INVESTIGATION_SOURCES")
+            for key in (
+                "SOC_LOGHUB_URL",
+                "SOC_INVESTIGATION_SOURCES",
+                "SOC_LLM_API_KEY",
+            )
         }
+        os.environ["SOC_LLM_API_KEY"] = "sk-test"
         os.environ["SOC_LOGHUB_URL"] = "http://loghub.test"
         os.environ["SOC_INVESTIGATION_SOURCES"] = "ndr"
         conn = core.connect()
@@ -347,7 +353,7 @@ class LlmAnalysisTest(unittest.TestCase):
             side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
         ):
             with mock.patch(
-                "app_bare.investigator._collect_hits",
+                "soc_agent.domain.loghub_investigator._collect_hits",
                 return_value=([self._fake_hit()], 1, {"ndr": {"ok": True, "hits": 1}}),
             ):
                 with mock.patch.object(llm, "chat", fake_chat):
@@ -397,7 +403,7 @@ class LlmAnalysisTest(unittest.TestCase):
             side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
         ):
             with mock.patch(
-                "app_bare.investigator._collect_hits",
+                "soc_agent.domain.loghub_investigator._collect_hits",
                 return_value=([self._fake_hit()], 1, {"ndr": {"ok": True, "hits": 1}}),
             ):
                 with mock.patch.object(
@@ -444,7 +450,7 @@ class LlmAnalysisTest(unittest.TestCase):
             side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
         ):
             with mock.patch(
-                "app_bare.investigator._collect_hits",
+                "soc_agent.domain.loghub_investigator._collect_hits",
                 return_value=([self._fake_hit()], 1, {"ndr": {"ok": True, "hits": 1}}),
             ):
                 with mock.patch.object(llm, "chat") as chat_mock:
@@ -479,7 +485,7 @@ class LlmAnalysisTest(unittest.TestCase):
             side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
         ):
             with mock.patch(
-                "app_bare.investigator._collect_hits",
+                "soc_agent.domain.loghub_investigator._collect_hits",
                 return_value=([self._fake_hit()], 1, {"ndr": {"ok": True, "hits": 1}}),
             ):
                 with mock.patch.object(llm, "chat") as chat_mock:
@@ -551,7 +557,7 @@ class LlmAnalysisTest(unittest.TestCase):
             side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
         ):
             with mock.patch(
-                "app_bare.investigator._collect_hits",
+                "soc_agent.domain.loghub_investigator._collect_hits",
                 return_value=([self._fake_hit()], 1, {"ndr": {"ok": True, "hits": 1}}),
             ):
                 with mock.patch.object(llm, "chat", fake_chat):

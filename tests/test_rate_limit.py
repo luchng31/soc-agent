@@ -8,7 +8,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from app_w6.ratelimit import RateLimiter
+from soc_agent.ratelimit import RateLimiter
 
 FASTAPI_AVAILABLE = (
     importlib.util.find_spec("fastapi") is not None
@@ -38,8 +38,8 @@ class LoginRateLimitTest(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
 
-        from app_w6.config import load_settings
-        from app_w6.main import create_app
+        from soc_agent.config import load_settings
+        from soc_agent.main import create_app
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

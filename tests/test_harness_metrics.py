@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from app_bare.experiment import REPO_ROOT, run_experiment
+from soc_agent.experiment import REPO_ROOT, run_experiment
 
 PILOT_MANIFEST = "experiments/manifests/pilot.json"
 

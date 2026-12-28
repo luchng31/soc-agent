@@ -8,14 +8,12 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from app_bare import playbooks
-from app_bare.app import LocalHandler
-from app_bare.auth import ANALYST_TOKEN, APPROVER_TOKEN
-from app_bare.playbooks import (
+from soc_agent.domain import playbooks
+from http_harness import ANALYST_TOKEN, APPROVER_TOKEN, FastApiTestServer
+from soc_agent.domain.playbooks import (
     grade_recommendation,
     load_playbooks,
     match_playbooks,
@@ -173,18 +171,14 @@ class PlaybookLibraryTest(unittest.TestCase):
 
 class PlaybookApiTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        host = str(self.httpd.server_address[0])
-        port = int(self.httpd.server_address[1])
-        self.base = f"http://{host}:{port}"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.server = FastApiTestServer(Path(self.tmp.name) / "playbooks.db")
+        self.server.__enter__()
+        self.base = self.server.base
 
     def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.thread.join(timeout=5)
+        self.server.__exit__(None, None, None)
+        self.tmp.cleanup()
 
     def _request(self, path: str, *, token: str = ANALYST_TOKEN) -> tuple[int, dict]:
         headers: dict[str, str] = {}
@@ -252,26 +246,28 @@ class PlaybookInjectionTest(unittest.TestCase):
     def setUp(self) -> None:
         import os
 
-        from app_bare import server as core
-        from app_bare.scenario_runner import run_scenario
+        from soc_agent import core
+        from soc_agent.scenario_runner import run_scenario
 
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "app.db"
         self.original_db = core.DB_PATH
         core.DB_PATH = self.db_path
         core.init_full_db(self.db_path)
-        scenario = run_scenario(self.db_path, BASE_DIR / "scenarios" / "w4_excytin_38" / "scenario.json")
+        scenario = run_scenario(self.db_path, BASE_DIR / "scenarios" / "excytin_38" / "scenario.json")
         self.assertTrue(scenario["passed"])
         self.case_id = scenario["case_id"]
         self._saved_url = os.environ.get("SOC_LOGHUB_URL")
         self._saved_sources = os.environ.get("SOC_INVESTIGATION_SOURCES")
+        self._saved_llm_key = os.environ.get("SOC_LLM_API_KEY")
+        os.environ["SOC_LLM_API_KEY"] = "sk-test"
         os.environ["SOC_LOGHUB_URL"] = "http://loghub.test"
         os.environ["SOC_INVESTIGATION_SOURCES"] = "ndr"
 
     def tearDown(self) -> None:
         import os
 
-        from app_bare import server as core
+        from soc_agent import core
 
         if self._saved_url is None:
             os.environ.pop("SOC_LOGHUB_URL", None)
@@ -281,13 +277,17 @@ class PlaybookInjectionTest(unittest.TestCase):
             os.environ.pop("SOC_INVESTIGATION_SOURCES", None)
         else:
             os.environ["SOC_INVESTIGATION_SOURCES"] = self._saved_sources
+        if self._saved_llm_key is None:
+            os.environ.pop("SOC_LLM_API_KEY", None)
+        else:
+            os.environ["SOC_LLM_API_KEY"] = self._saved_llm_key
         core.DB_PATH = self.original_db
         self.tmp.cleanup()
 
     def test_match_reaches_prompt_audit_and_summary(self) -> None:
-        from app_bare import llm
-        from app_bare import server as core
-        from app_bare.investigator import run_investigation
+        from soc_agent.domain import llm_config as llm
+        from soc_agent import core
+        from soc_agent.domain.loghub_investigator import run_investigation
 
         conn = core.connect()
         try:
@@ -341,12 +341,12 @@ class PlaybookInjectionTest(unittest.TestCase):
             side_effect=lambda *a, **kw: core.db_backend.connect(self.db_path),
         ):
             with mock.patch(
-                "app_bare.investigator._collect_hits",
+                "soc_agent.domain.loghub_investigator._collect_hits",
                 return_value=([], 0, {}),
             ):
                 with mock.patch.object(llm, "chat", fake_chat):
                     with mock.patch(
-                        "app_bare.playbooks.match_playbooks",
+                        "soc_agent.domain.playbooks.match_playbooks",
                         return_value=fake_match,
                     ):
                         summary = run_investigation(
